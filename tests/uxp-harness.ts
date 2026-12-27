@@ -1,7 +1,24 @@
 import {relayProof} from '../src/infrastructure/backends/relay-auth';
 import fs from 'node:fs/promises';import vm from 'node:vm';import {parseHTML} from 'linkedom';import {build} from 'esbuild';
 import {encodePng,decodePng,Raster,Bounds,expandPixels,maskRaster} from '../src/imaging/image';import type {JobRecord} from '../src/generation/jobs';
-export async function panelHarness(options:{showPanel?:boolean;panelWidth?:number;clipboardError?:string;uxpSelect?:boolean;delayHistory?:boolean;delayCheck?:boolean;settings?:unknown;history?:JobRecord[];files?:Record<string,Uint8Array|string>;pollDelayMs?:number;buildId?:string;models?:{unet:string;clip:string;vae:string};modelInventory?:Record<'unet'|'clip'|'vae',string[]>;noDocuments?:boolean;delaySettings?:boolean;nativePreviewUnavailable?:boolean;dialogUnsupported?:boolean;source?:Raster;selection?:{bounds:Bounds;mask:Uint8Array};output?:Raster;save16Node?:boolean;untaggedSource?:{bytes:Uint8Array;wrongPath?:boolean;unsaved?:boolean;tokenUnavailable?:boolean};gateway?:{configured?:boolean;provider?:'bailian'|'gemini'|'openai';assetContexts?:('selection-v1'|'subject-v1')[]}}={}) {
+
+// Reuse only compiled code. Each invocation gets a new VM, document, host and
+// private store. Build identity is embedded at compile time, so it is the key.
+const bundles=new Map<string,Promise<vm.Script>>();
+function panelScript(buildId=''):Promise<vm.Script>{
+  let script=bundles.get(buildId);
+  if(!script){
+    script=build({
+      entryPoints:['src/app/panel.ts'],bundle:true,write:false,format:'iife',platform:'browser',
+      target:'es2020',external:['photoshop','uxp'],
+      define:{'process.env.NODE_ENV':'"production"',...(buildId?{__PSAI_BUILD_ID__:JSON.stringify(buildId)}:{})}
+    }).then(result=>new vm.Script(result.outputFiles[0].text,{filename:'ps-ai-panel.js'}));
+    bundles.set(buildId,script);
+  }
+  return script;
+}
+
+export async function panelHarness(options:{afterUpload?:(index:number)=>void;showPanel?:boolean;panelWidth?:number;clipboardError?:string;uxpSelect?:boolean;delayHistory?:boolean;delayCheck?:boolean;settings?:unknown;history?:JobRecord[];files?:Record<string,Uint8Array|string>;pollDelayMs?:number;buildId?:string;models?:{unet:string;clip:string;vae:string};modelInventory?:Record<'unet'|'clip'|'vae',string[]>;noDocuments?:boolean;delaySettings?:boolean;nativePreviewUnavailable?:boolean;dialogUnsupported?:boolean;source?:Raster;selection?:{bounds:Bounds;mask:Uint8Array};output?:Raster;save16Node?:boolean;untaggedSource?:{bytes:Uint8Array;wrongPath?:boolean;unsaved?:boolean;tokenUnavailable?:boolean};gateway?:{configured?:boolean;provider?:'bailian'|'gemini'|'openai';assetContexts?:('selection-v1'|'subject-v1')[]}}={}) {
   const html=await fs.readFile('plugin/index.html','utf8');const {document,window}=parseHTML(html);
   for(const select of Array.from(document.querySelectorAll('select'))) {
     const hasInitialSelection=!!select.querySelector('option[selected]');
@@ -68,7 +85,7 @@ export async function panelHarness(options:{showPanel?:boolean;panelWidth?:numbe
       if(url.endsWith('/shutdown')){relayRunning=false;return Response.json({stopping:true});}
 
       if(url.endsWith('/capabilities'))return Response.json({protocol:'ps-ai/1',provider,configured:managed?!!configuredKeys.get(provider):options.gateway?.configured!==false,cancellation:'none',progress:'stages',models:(provider==='gemini'?['gemini-2.5-flash-image']:provider==='openai'?['gpt-image-1.5','gpt-image-2.5-sunburst']:['qwen-image-2.1-pro','qwen-image-3.0-pro']).map(id=>({id,label:id,operations:id.startsWith('qwen-image-2.1')||id.startsWith('gpt-')?['t2i','edit','asset']:['t2i','edit'],maxInputImages:3,...(options.gateway?.assetContexts!==undefined&&(id.startsWith('qwen-image-2.1')||id.startsWith('gpt-'))?{assetContexts:options.gateway.assetContexts}:{}),outputDepths:[8],seedMax:id.startsWith('gemini-')||id.startsWith('gpt-')?0:2147483647,minPixels:262144,maxPixels:4194304,maxAspectRatio:id.startsWith('gpt-')?3:8}))});
-      if(url.includes('/uploads/')){const name=url.split('/').pop()!;uploads.push({name,image:decodePng(new Uint8Array(init.body))});return Response.json({name});}
+      if(url.includes('/uploads/')){const name=url.split('/').pop()!;uploads.push({name,image:decodePng(new Uint8Array(init.body))});options.afterUpload?.(uploads.length);return Response.json({name});}
       if(url.endsWith('/jobs')){const post=JSON.parse(init.body);gatewayPosts.push(post);return Response.json({id:post.id});}
       if(url.includes('/outputs/')){const r=gatewayPosts[gatewayPosts.length-1]?.request;return new Response(new Uint8Array(encodePng(options.output??{width:r?.width??512,height:r?.height??512,rgba:new Uint8Array((r?.width??512)*(r?.height??512)*4).fill(255)})).buffer);}
       if(url.endsWith('/cancel')){const result=cancelResults.get(url.split('/').slice(-2)[0])??false;if(result instanceof Error)throw result;return Response.json({cancelled:result});}
@@ -80,7 +97,7 @@ export async function panelHarness(options:{showPanel?:boolean;panelWidth?:numbe
     if(url.includes('/history/')){const id=url.split('/').pop()!,state=stateFor(id,true);return Response.json(state==='ready'?{[id]:{status:{completed:true,status_str:'success'},outputs:{'8':{images:[{filename:'own.png',subfolder:'ps-ai',type:'output'}]}}}}:state==='failed'?{[id]:{status:{status_str:'error'}}}:state==='cancelled'?{[id]:{status:{messages:[['execution_interrupted',{}]]}}}:{});}
     if(url.endsWith('/queue')){const ids=[...new Set([...posts.map(p=>p.prompt_id),...JSON.parse(String(files['history.json']??'[]')).map((r:JobRecord)=>r.id)])],inState=(id:string,state:TestState)=>{try{return stateFor(id)===state;}catch{return false;}};return Response.json({queue_running:ids.filter(id=>inState(id,'running')).map(id=>[0,id]),queue_pending:ids.filter(id=>inState(id,'queued')).map(id=>[0,id])});}
     if(url.includes('/view?')){const source=uploads.find(u=>u.name.endsWith('-source.png'));return new Response(new Uint8Array(options.output?encodePng(options.output):posts[posts.length-1]?.prompt['9']&&source?encodePng({...source.image,rgba:new Uint8Array(source.image.rgba.length).fill(255)}):png).buffer);}
-    if(url.endsWith('/upload/image')){const bytes=Buffer.from(init.body),start=bytes.indexOf(Buffer.from([137,80,78,71,13,10,26,10])),end=bytes.indexOf('\r\n--',start);const name=bytes.subarray(0,start).toString().match(/filename="([^"]+)"/)![1];uploads.push({name,image:decodePng(new Uint8Array(bytes.subarray(start,end)))});return Response.json({name,subfolder:'ps-ai'});}
+    if(url.endsWith('/upload/image')){const bytes=Buffer.from(init.body),start=bytes.indexOf(Buffer.from([137,80,78,71,13,10,26,10])),end=bytes.indexOf('\r\n--',start);const name=bytes.subarray(0,start).toString().match(/filename="([^"]+)"/)![1];uploads.push({name,image:decodePng(new Uint8Array(bytes.subarray(start,end)))});options.afterUpload?.(uploads.length);return Response.json({name,subfolder:'ps-ai'});}
     if(url.includes('/cancel')){const result=cancelResults.get(url.split('/').slice(-2)[0])??false;if(result instanceof Error)throw result;return Response.json({cancelled:result});}
     throw new Error('Unexpected URL '+url);
   };
@@ -108,9 +125,9 @@ export async function panelHarness(options:{showPanel?:boolean;panelWidth?:numbe
     getEntryForPersistentToken:async(token:string)=>sourceEntries.get(token)
   });
   if(options.untaggedSource?.tokenUnavailable)delete (uxp.storage.localFileSystem as any).createPersistentToken;
-  const bundled=await build({entryPoints:['src/app/panel.ts'],bundle:true,write:false,format:'iife',platform:'browser',target:'es2020',external:['photoshop','uxp'],define:{'process.env.NODE_ENV':'"production"',...(options.buildId?{__PSAI_BUILD_ID__:JSON.stringify(options.buildId)}:{})}});
+  const compiled=await panelScript(options.buildId);
   const errors:any[]=[];
-  vm.runInNewContext(bundled.outputFiles[0].text,{document,window,navigator,require:(name:string)=>name==='photoshop'?ps:uxp,fetch:fetcher,Response,AbortController,WebSocket:TestSocket,setTimeout:(fn:()=>void,ms:number)=>setTimeout(fn,ms===2000?options.pollDelayMs??ms:ms),clearTimeout,console:{log(){},warn(){},error:(e:any)=>errors.push(e)}});
+  compiled.runInNewContext({document,window,navigator,crypto,require:(name:string)=>name==='photoshop'?ps:uxp,fetch:fetcher,Response,AbortController,WebSocket:TestSocket,setTimeout:(fn:()=>void,ms:number)=>setTimeout(fn,ms===2000?options.pollDelayMs??ms:ms),clearTimeout,console:{log(){},warn(){},error:(e:any)=>errors.push(e)}});
   if(options.showPanel!==false)lifecycle?.panels?.psai?.show();
   await new Promise(r=>setTimeout(r,25));
   const click=(id:string)=>el(id).dispatchEvent(new window.Event('click',{bubbles:true}));
@@ -134,5 +151,5 @@ export async function panelHarness(options:{showPanel?:boolean;panelWidth?:numbe
     releaseSettings(){holdStartup=false;releaseStartup();},
     holdHistory(){holdHistory=true;historyBarrier=new Promise(r=>{releaseHistory=r;});},releaseHistory(){holdHistory=false;releaseHistory();},
     holdCheck(){holdCheck=true;checkBarrier=new Promise(r=>{releaseCheck=r;});},releaseCheck(){holdCheck=false;releaseCheck();},
-    records:()=>JSON.parse(String(files['history.json']??'[]')) as JobRecord[],close:async()=>{if(dialogOpen)closeDialog('user-close');await new Promise(r=>setTimeout(r,10));}};
+    records:()=>JSON.parse(String(files['history.json']??'[]')) as JobRecord[],close:async()=>{if(dialogOpen)closeDialog('user-close');lifecycle?.panels?.psai?.destroy?.();await new Promise(r=>setTimeout(r,10));}};
 }

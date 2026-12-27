@@ -4,9 +4,9 @@
 
 Start with a small edit: **connect → read the range → describe and generate → inspect and apply**. [Install the plugin](../README.en.md#install-a-release-package), then [configure ComfyUI from zero](../setup/COMFYUI.en.md#beginner) for a local backend, or connect a [cloud service](../setup/PLATFORMS.en.md).
 
-> This guide covers **0.7.0 stable**, including eight-mode navigation and 12 Portrait/Landscape prompt presets. The user authorized publication on 2026-11-04. The new layout and presets have offline validation; installed-panel operation and photographic quality remain unverified. Earlier native API/model evidence retains its recorded scope. Check the version/build identity; historical screenshots and outputs retain their original captions.
+> The **0.7.0 stable** download includes eight modes and 12 portrait and landscape presets. Steps marked “Development build” require the newer source with a 12-character fingerprint at the end of the build ID in Settings. Earlier images, native API checks and model examples keep their original scope.
 
-The new 0.7.0 Create, preset and Settings figures are rendered from current HTML/CSS and preset data: **source-UI illustrations, not native Photoshop recordings**. The designated reference is `3F3F3F.webp`. Historical result, layer and lighting figures retain their individual evidence labels and do not validate the new presets. Interface figures use Chinese.
+The Chinese Create, preset and Settings illustrations use the HTML, CSS and presets from 0.7.0. The designated reference is `3F3F3F.webp`. Earlier results, layer and lighting figures retain their own version labels.
 
 Local models fill three roles: diffusion model, vision/text encoder and VAE, without fixed filenames or authors. The released 0.7.0 selects GGUF or native Safetensors loading by extension, restricted to compatible Qwen 2.1 architecture and the fixed sampling chain. Native loading needs no GGUF extension package. One INT8 combination has real inference, PNG and small RGB8/16 Photoshop API evidence; see the [tested example and limits](../setup/COMFYUI.en.md#native-tested). The read-only route label follows the selected filename. **Nodes checked** means node/file-name checks passed and still warns that the selected weights are unverified. Scanning/connecting neither inspects weight internals nor generates automatically.
 
@@ -14,14 +14,22 @@ Local models fill three roles: diffusion model, vision/text encoder and VAE, wit
 
 ## Make your first edit
 
+**Updated editor.** Look for the four numbered candidate buttons in Create to identify this development build. Choose a task and mode directly. In narrow panels the workspace labels read **Photo**, **Studio** and **Generate**. Hover over a shortened label for the full name.
+
 1. **Connect an existing service.** Start ComfyUI, enter its address in **Settings → Backend and models**, scan models and connect. Scanning retains available choices and fills only unique preset matches; choose other files manually. The [configuration tools](../setup/COMFYUI.en.md#environment-tools) can also prepare importable settings from a running service, without reinstalling or downloading models.
-2. **Prepare the range.** Open a saved copy, choose **Local edit → Objects and materials**, select a small area and use **Preview selection**. **Orange is editable, blue is protected, gray is context.**
-3. **Describe the change.** Try “make the metal ornament matte silver, preserving its shape.” Review the candidate count, resolution, depth and destination summary; expand **Generate and output** when needed.
-4. **Generate and inspect.** Use **Generate candidates** at the bottom. Keep the source unchanged; inspect edges, color, faces and text in Results, then apply as a new layer or save a PNG. One Ctrl+Z reverses one application.
+2. **Prepare the range.** Open a copy and choose **Photo editing → Edit**. In 0.7.0 the corresponding command is **Local edit → Objects and materials**. Select a small area and choose **Preview**. **Orange is editable, blue is protected and gray is context.**
+3. **Describe the change.** Try “Make the metal ornament matte silver, preserving its shape.” Select the candidate count and resolution. Open **More settings** to change destination or output depth.
+4. **Generate and inspect.** Click **Generate** at the bottom. Keep the source unchanged. Inspect edges, color, faces and text in Results, then apply as a new layer or save a PNG. One Ctrl+Z reverses one application.
 
 <p align="center"><a href="../../assets/guide/070-create-zh.png"><img src="../../assets/guide/070-create-zh.png" width="420" alt="0.7.0 source-UI illustration; Chinese interface; not a native Photoshop capture"></a></p>
 
-**Next step** offers an action based on connection, source and input state; navigation does not submit generation. Expand protection, references and settings as needed. Switching Create / Results / History / Settings preserves drafts and running tasks. Opening the panel does not start a backend or generate.
+### Editor shortcuts in the development build
+
+- **Tasks.** Choose Photo editing, Lighting + assets or Generate, then pick a mode in the row below. On narrow panels the first two tabs read **Photo** and **Studio**.
+- **Scope.** Check canvas size, color mode, depth and selection dimensions. After capturing, collapse the preview or open **Image sizes** for the working dimensions. Expanding the preview reuses the last capture. Preview again if the source changes.
+- **Prompt.** Use **Expand** for longer prompts. Escape collapses the editor unless a text composition is in progress. Presets, Edges and Reference share a single area. Switching tools keeps their settings. **Use preset** returns to the editable prompt. Removal keeps the draft and uses its built-in instruction.
+- **Output.** At 680 pixels and above the right column shows destination and depth by default. Manually expanding or collapsing the section overrides this default for the current panel session. Advanced settings have their own disclosure.
+- **Pages.** With a top tab focused, Left and Right move between pages. Home and End jump to the first and last tabs. Switching pages preserves drafts and running tasks. Opening the panel or changing options does not start generation.
 
 <details>
 <summary>Connection settings and practical defaults</summary>
@@ -43,6 +51,21 @@ Settings JSON transfers addresses, model mappings and language, without keys, mo
 </details>
 
 ## Choose a mode and selection
+
+### What the model sees and what Photoshop changes
+
+**Development build.** Check the recipient and inputs beside Generate. Click **Details** to see the image count per candidate, service address or platform, and billing notices. The compiled prompt can include built-in instructions, settings and your description. Each candidate may incur charges. Use a trusted direct URL without redirects. Remote HTTP sends data in clear text.
+
+| Task | What the model can see |
+| --- | --- |
+| Local edit, removal, character reference or selection relighting | The rectangle around the selection and its surroundings. Depending on the mode, a range guide or imported reference may be included |
+| Replace background, Blend or whole-image relighting | The full canvas and any guides listed in the summary. Selecting the subject leaves the rest of the canvas visible to the model |
+| Assets | Text only, or the chosen region or full image with range, subject or placement guides |
+| Text to image | Prompt only. For placement into a selection, the plugin reads and saves the source locally and sends no canvas pixels to the model |
+
+Protection controls which pixels can change when you apply the result. **The model may still see protected areas.** Remove sensitive content from a separate copy first. Inputs may have reached the backend even if you stop early.
+
+With one active layer, use **Layer pixels** (full label **Replace selection from layer**) to load layer opacity into the Photoshop selection. This replaces the previous selection and keeps partial opacity. Preview the range. Empty or failed loads trigger a rollback. This action has its own Undo step. The plugin captures again before generation. Preview again if you switch documents or change the source or selection. The Relight workbench uses its confirmed source. Reread it after changing the scope.
 
 **0.7.0 layout:** Photo editing, Lighting & assets and Generate contain 8 modes. Replace scene is merged into Replace background; Clothing and props is replaced by local-edit presets. Character reference moves to Photo editing. Old History remains readable/applicable under its saved guards; parameter reuse opens the corresponding shared mode. Older packages and historical screenshots may still show the old layout.
 
@@ -203,7 +226,11 @@ These use the designated `3F3F3F.webp` image and its edited copies. Local edits 
 
 ## Compare, apply and export
 
-Select thumbnails in Results and use **100% view** to inspect details. Applying creates a masked layer while retaining originals; within the same capture you can replace that round's candidate layer. Lighting output uses a group. One Undo reverses one application; opacity changes add separate history, and panel sliders do not synchronize after Photoshop Undo.
+**Development build.** Use **Previous**, **Next** or the thumbnails to switch candidates. **Back to edit** preserves your draft and parameters. Independent images offer **Open in new document**. A source-bound result becomes eligible for application only after the preview is ready. **Retry preview** only redraws the saved candidate. Inspect it before clicking Apply.
+
+For standard edits choose **Original**, **Split** or **Candidate**. Split shows the saved source on the left and the working candidate on the right. Drag the divider to inspect edges. The saved effective mask takes effect when you apply. Switch back from Original to apply or export. If the source cache is missing, invalid or too large, you can still inspect and export the saved candidate. Blend, Relight, assets and text to image keep their own previews.
+
+Select thumbnails in Results and use **100% view** to inspect details. Applying creates a masked layer while retaining originals; within the same capture you can replace that round's candidate layer. Lighting output uses a group. One Undo reverses one application. Changes to opacity have their own history steps. Development builds show the slider only for a valid layer from the last application of the current candidate. The panel checks again after Undo, a document switch or a further edit. Use Photoshop’s Layers panel if the slider disappears.
 
 <p align="center"><a href="../../assets/guide/workflow-results-zh.png"><img src="../../assets/guide/workflow-results-zh.png" width="420" alt="Historical native Results panel with a real historical scene candidate; original source closed or session ended, export only"></a></p>
 
@@ -212,6 +239,10 @@ This screenshot loads an existing real scene candidate in the branch's final run
 **Save PNG** and **View in new document** remain available for export. Working/analysis rasters can be smaller than the original; apply and save through Photoshop for original-size delivery. Do not modify the source during generation. Changed, closed or previous-session sources cannot receive old candidates; export remains available, and **Check source** explains the block.
 
 ## History, disconnections and cancellation
+
+**Development build.** Search locally by your original prompt, source name, Chinese or English mode name, or job ID. Search ignores case and combines with the unresolved filter. Changing the query or filter clears checkmarks and any cleanup confirmation. **Select all pages** covers only matching records. Opening a pending task reveals it even if a search hid it.
+
+**Not submitted** means local preparation stopped before the generation request. You can clear the record. Input files may already be on the backend. For an unknown status, query the original ID on the original backend to avoid duplicate work or charges.
 
 | Action | What happens |
 | --- | --- |
@@ -222,6 +253,8 @@ This screenshot loads an existing real scene candidate in the branch's final run
 | Recover task | Switch to its saved backend type/address, then query the original UUID without resubmission |
 | Cancel | Cancel the current task and stop later candidates; started cloud requests may still complete and be billed |
 | Clear checked history | Confirm deletion of local records/plugin candidate files; Photoshop documents, layers, exports, settings and lighting drafts remain |
+
+In the **development build**, the footer shows the current candidate number, progress and short task ID. A separate recovery notice counts other unresolved tasks.
 
 Unresolved tasks stay visible. Repeated failed status reads retain unknown state and the original ID for later recovery; unknown does not mean remote failure. Only unknown tasks allow a second confirmation to **Stop local tracking**. This does not cancel remote work or billing; generating again can duplicate it. Clearing history also does not cancel or clear the backend. Retry interrupted local cleanup with **Retry local cleanup**.
 

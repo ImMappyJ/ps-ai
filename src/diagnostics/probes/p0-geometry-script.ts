@@ -7,8 +7,23 @@ export async function main():Promise<void> {
   let documentId:number|undefined;
   const width=2048,height=1536,full={left:0,top:0,right:width,bottom:height},ink={left:700,top:420,right:956,bottom:548};
   async function read(options:Record<string,unknown>={}) {
-    const result=await ps.imaging.getPixels({documentID:documentId,sourceBounds:full,colorSpace:'RGB',colorProfile:'sRGB IEC61966-2.1',componentSize:8,applyAlpha:false,...options});const data=result.imageData;
-      try{const bytes=new Uint8Array(await data.getData({chunky:true})),rgba=new Uint8Array(data.width*data.height*4);for(let i=0;i<data.width*data.height;i++){rgba.set(bytes.subarray(i*data.components,i*data.components+3),i*4);rgba[i*4+3]=data.components===4?bytes[i*4+3]:255;}return {image:{width:data.width,height:data.height,rgba} as Raster,bounds:result.sourceBounds,level:result.level??0,components:data.components};}finally{data.dispose();}
+    const sample=await ps.core.executeAsModal(async()=>{
+      const result=await ps.imaging.getPixels({documentID:documentId,sourceBounds:full,
+        colorSpace:'RGB',colorProfile:'sRGB IEC61966-2.1',componentSize:8,applyAlpha:false,...options});
+      const data=result.imageData;
+      try{
+        return {bytes:new Uint8Array(await data.getData({chunky:true})),width:data.width,height:data.height,
+          components:data.components,bounds:result.sourceBounds,level:result.level??0};
+      }finally{data.dispose();}
+    },{commandName:'PS-AI · Read geometry fixture'});
+    const {width,height,bytes,components,bounds,level}=sample;
+    if((components!==3&&components!==4)||bytes.length!==width*height*components)
+      throw new Error('Unexpected native geometry sample');
+    const rgba=components===4?bytes:new Uint8Array(width*height*4);
+    if(components===3)for(let i=0,j=0;i<bytes.length;i+=3,j+=4){
+      rgba[j]=bytes[i];rgba[j+1]=bytes[i+1];rgba[j+2]=bytes[i+2];rgba[j+3]=255;
+    }
+    return {image:{width,height,rgba} as Raster,bounds,level,components};
   }
   try {
     const rgba=new Uint8Array(width*height*4);for(let y=ink.top;y<ink.bottom;y++)for(let x=ink.left;x<ink.right;x++)rgba.set([80,120,180,255],(y*width+x)*4);

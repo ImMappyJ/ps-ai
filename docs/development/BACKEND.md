@@ -138,6 +138,14 @@ ComfyUI 按来源、范围图排序，保留现有 LoadImage 倒置 MASK 到 alp
 
 ## 持久化是接口的一部分
 
+### 插件如何跨越提交边界
+
+当前源码的 [任务计划](../../src/generation/task-plan.ts) 将 Photoshop 本地目标、模型可见范围和各输入角色分开。创作页和[提交准备](../../src/app/generation-batch.ts)使用同一计划。先冻结表单、来源约束和参数，检查模型能力与内存预算，再逐张编码上传。ComfyUI 与网关分别接收工作流和语义请求。
+
+[任务协调器](../../src/generation/jobs.ts) 在生成 POST 前持久化 UUID、后端类型、原始地址和 `submitting`，写入后再次核对来源。只完成本地文件预留或确认在 POST 前停止的记录标为 `not-submitted`，可清理，不能恢复提交。上传阶段可能已在服务端留下输入。任务未确认时沿用原 ID 查询，408、409、425、499、5xx 和响应丢失都不做自动重提。恢复与取消应绑定原类型和地址。远端完成后单独下载和准备本地结果，转换失败保留可读取的原始输出。
+
+### 网关作业
+
 作业编排见 [application/jobs.ts](../../server/application/jobs.ts)，落盘实现见 [persistence/job-store.ts](../../server/persistence/job-store.ts)，传输入口见 [http/gateway.ts](../../server/http/gateway.ts)。更换数据库或语言时仍须保持以下顺序：
 
 1. 校验请求和输入，计算包含 `clientId` 与规范化请求的摘要。
@@ -166,6 +174,8 @@ ComfyUI 按来源、范围图排序，保留现有 LoadImage 倒置 MASK 到 alp
 手动服务由 `PSAI_PROVIDER=bailian|gemini|openai` 选择，一个实例对应一个平台；同时运行要用不同端口与数据目录。百炼使用异步任务与短轮询。Gemini／OpenAI Images 的同步请求在本机后台执行，POST 立即返回本地 ID；断线后工作继续，但结果落盘前的进程崩溃或超时只能保留 unknown。当前按插件查询下载结果；平台记录和 URL 有时效，需要及时恢复与下载。没有后台巡检、自动清理、用量统计、SDK 自动重试或跨账户路由。
 
 ## 图像与服务边界
+
+[插件传输层](../../src/infrastructure/backends/http.ts) 的超时覆盖响应头和正文。限制元数据 16,000,000 字节、错误码解析 65,536 字节、单张 PNG 128,000,000 字节。按响应长度、流式块累计值或非流式读取后的实际大小校验。兼容 UXP 的 ArrayBuffer 与浏览器的 Uint8Array。拒绝跳转响应和最终地址变化。宿主可能先完成跳转，请只配置可信直连服务。面板诊断只接收公开错误码，导出跟踪时再次筛选阶段名、任务 ID 和数值指标。
 
 - 输入是插件生成的 sRGB8 PNG，每张最多 10 MiB；JSON 请求最多 64 KiB，百炼 JSON 最多 1 MiB、Gemini 内联响应最多 16 MiB、OpenAI 响应最多 32 MiB，结果下载最多 32 MiB。像素解码继续使用现有预算和严格 PNG 检查。
 - 结果必须是符合请求尺寸的真实 8 位 PNG；百炼要求原尺寸。Gemini 明确使用 1024 方形补边：等比缩放来源和辅助，按同一补边坐标裁回原比例再缩放；较大请求可能只是 1K 放大，不宣称原始分辨率或精准保持主体。OpenAI 2.5 按16倍数和最低像素预算规划画布，1.5使用固定画布，来源和蒙版同变换、输出按同坐标逆裁并缩放；2.5 请求比例限1:3至3:1，素材显式请求 transparent。透明素材必须包含透明像素，仍需人工检查效果。

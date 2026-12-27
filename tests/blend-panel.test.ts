@@ -13,10 +13,11 @@ async function settleLocal(h:Awaited<ReturnType<typeof panelHarness>>){for(let i
 function viewRaster(h:Awaited<ReturnType<typeof panelHarness>>):Raster{return decodePng(new Uint8Array(Buffer.from(h.el('detail-preview').getAttribute('src').split(',')[1],'base64')));}
 
 test('blend create defaults to lighting with source first, folded settings and unavailable empty result actions',async()=>{
-  const h=await panelHarness({source,output,selection});try{
+  const h=await panelHarness({source,output,selection,panelWidth:360});try{
     await blend(h);
     assert.equal(h.el('blend-output-kind')?.value,'lighting-layers');
-    const create=Array.from(h.el('view-create').children) as HTMLElement[];
+    const create=Array.from(h.el('editor-main').children) as HTMLElement[];
+    assert.ok(create.includes(h.el('selection-tools'))&&create.includes(h.el('prompt-group')));
     assert.ok(create.indexOf(h.el('selection-tools'))<create.indexOf(h.el('prompt-group')));
     assert.equal(h.el('generate').textContent,'生成环境光参考');
     assert.equal(h.el('generation-body').style.display,'none');assert.equal(h.el('protection-body').style.display,'none');

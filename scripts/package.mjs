@@ -1,9 +1,14 @@
 import fs from 'node:fs/promises';import path from 'node:path';import {pathToFileURL} from 'node:url';import {createHash} from 'node:crypto';
+// DOS ZIP timestamps use local fields. Fix them to a representable date so
+// unchanged inputs have identical checksums regardless of the packaging time.
+const zipOptions=()=>({level:9,mtime:new Date(2000,0,1,0,0,0)});
 export const INSTALL_GUIDE=`# PS-AI — 安装 / Installation
 
 [简体中文](#中文) · [English](#english)
 
 ## 中文
+
+请在设置页核对完整构建标识和下载来源。相同版本号的本地开发包可能包含不同代码。生成前请检查接收方与输入范围，直连地址应可信且不发生跳转。保护区限制回填，送给模型的图像仍可能包含保护区。
 
 本包为实验版，版本以 manifest.json 为准。现有宿主证据来自 Windows Photoshop 27.0；不代表所有安装形式、控件和模式均已验收。先保存文档并退出 Photoshop。
 
@@ -24,6 +29,8 @@ Portable：解压后把整个 PS-AI-FOR-ME 文件夹放入你实际安装的 Pho
 请在已保存的副本中使用并检查生成结果的结构、颜色、边缘和透明度。宿主崩溃需要结合日志及 GPU／网络设置分别排查，换安装形式不保证解决。代码采用 GPL-3.0-only，完整许可见 LICENSE；第三方代码声明见 THIRD_PARTY_NOTICES.txt，模型权重和云端服务有各自许可、费用及使用限制。源码和同版本说明从 https://github.com/ImMappyJ/ps-ai 的对应版本标签进入。
 
 ## English
+
+Check the full build ID in Settings and where you obtained this package. Local builds can contain different code under the same version number. Before generating, check the recipient and inputs. Use a trusted direct service URL without redirects. Protection limits what Photoshop writes back. Model inputs may still include protected areas.
 
 This is an experimental package; manifest.json identifies its version. Existing host evidence comes from Windows Photoshop 27.0; it does not establish acceptance of every installation method, control or mode. Save your work and quit Photoshop first.
 
@@ -85,17 +92,20 @@ export async function createEnvironmentPackage(root,target,{sourceRef='main'}={}
   }
   entries['backend/ps-ai-gateway.mjs']=await gatewayBundle(root);
   entries['backend/THIRD_PARTY_NOTICES.txt']=strToU8(await gatewayNotices(root));entries['backend/LICENSE']=entries.LICENSE;
-  await fs.writeFile(target,zipSync(entries,{level:9}));return Object.keys(entries);
+  await fs.writeFile(target,zipSync(entries,zipOptions()));return Object.keys(entries);
 }
 async function packageEntries(directory){
   const {strToU8,strFromU8}=await import('fflate');
   const entries={};
   async function collect(folder,prefix=''){
-    for(const item of (await fs.readdir(folder,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
+    for(const item of (await fs.readdir(folder,{withFileTypes:true})).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
       if(item.name==='.uxprc'&&item.isFile())continue; // Adobe development-session metadata, never a runtime resource.
       const name=prefix+item.name,absolute=path.join(folder,item.name);
       if(item.isDirectory()){if(!['icons','relay'].includes(name))throw new Error(`不允许打包目录：${name}`);await collect(absolute,name+'/');}
-      else {if(!/^(manifest\.json|index\.html|main\.js|style\.css|THIRD_PARTY_NOTICES\.txt|LICENSE|INSTALL\.md|icons\/[\w-]+(?:@[12]x)?\.png|relay\/(ps-ai-gateway\.mjs|start-ps-ai-relay\.(cmd|ps1)))$/.test(name))throw new Error(`不允许打包文件：${name}`);entries[name]=new Uint8Array(await fs.readFile(absolute));}
+      else {
+        if(!item.isFile()||item.isSymbolicLink()||!PLUGIN_RUNTIME_FILES.includes(name))throw new Error(`不允许打包文件：${name}`);
+        entries[name]=new Uint8Array(await fs.readFile(absolute));
+      }
     }
   }
   await collect(directory);
@@ -109,7 +119,7 @@ async function packageEntries(directory){
 export async function createPackage(directory,target){
   const {zipSync,unzipSync}=await import('fflate');
   const entries=await packageEntries(directory);
-  const bytes=zipSync(entries,{level:9});
+  const bytes=zipSync(entries,zipOptions());
   const inspected=unzipSync(bytes);if(!inspected['manifest.json']||!inspected['main.js'])throw new Error('包校验失败');
   await fs.writeFile(target,bytes);return Object.keys(inspected);
 }
@@ -124,14 +134,14 @@ export async function createPortablePackage(directory,target){
   entries['INSTALL.md']=guide;
   const archive=Object.fromEntries(Object.entries(entries).map(([name,bytes])=>['PS-AI-FOR-ME/'+name,bytes]));
   archive['INSTALL_PORTABLE.md']=guide;
-  await fs.writeFile(target,zipSync(archive,{level:9}));return Object.keys(archive);
+  await fs.writeFile(target,zipSync(archive,zipOptions()));return Object.keys(archive);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
   const explicit=process.env.PSAI_RELEASE_DIR;
   if(explicit!==undefined&&!explicit.trim())throw new Error('Explicit package output directory must not be empty');
   const output=path.resolve(explicit??'release');
   await fs.mkdir(output,{recursive:true});
-  if(explicit!==undefined&&(await fs.readdir(output)).length)throw new Error('Explicit package output directory is nonempty; choose a new empty directory');
+  if((await fs.readdir(output)).length)throw new Error('Package output directory is nonempty. Set PSAI_RELEASE_DIR to a new empty directory.');
   const sourceRef=sourceGuideReference(process.env.PSAI_SOURCE_REF??'main');
   const manifest=JSON.parse(await fs.readFile('dist/plugin/manifest.json','utf8'));
   const target=path.join(output,`ps-ai-${manifest.version}-experimental.ccx`);

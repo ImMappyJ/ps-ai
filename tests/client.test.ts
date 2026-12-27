@@ -66,13 +66,13 @@ test('丢失提交回包：先持久化 UUID，再按同一个 ID 恢复，绝�
 });
 test('取消无确认且 ID 未知时保留不确定状态，不释放重复提交保护',async()=>{
   const id=uuid();const s=await server((req,res)=>res.end(JSON.stringify(req.url?.includes('/cancel')?{cancelled:false}:req.url?.startsWith('/history')?{}:{queue_running:[],queue_pending:[]})));
-  const record:JobRecord={id,clientId:uuid(),state:'unknown',graph:{},createdAt:'2026-10-13'};
+  const record:JobRecord={id,clientId:uuid(),state:'unknown',graph:{},baseUrl:s.client.base,createdAt:'2026-10-13'};
   try{await (new JobCoordinator(s.client,{save:async()=>{}}) as any).cancel(record);assert.equal(record.state,'unknown');}finally{await s.close();}
 });
 test('取消已完成任务不能丢弃候选，返回 ready 状态与文件',async()=>{
   const id=uuid(),image={filename:'own.png',subfolder:'ps-ai',type:'output'};
   const s=await server((req,res)=>res.end(JSON.stringify(req.url?.includes('/cancel')?{cancelled:false}:{[id]:{status:{completed:true,status_str:'success'},outputs:{'8':{images:[image]}}}})));
-  const record:JobRecord={id,clientId:uuid(),state:'running',graph:{},createdAt:'2026-10-13'};
+  const record:JobRecord={id,clientId:uuid(),state:'running',graph:{},baseUrl:s.client.base,createdAt:'2026-10-13'};
   try{const status=await (new JobCoordinator(s.client,{save:async()=>{}}) as any).cancel(record);assert.equal(record.state,'ready');assert.deepEqual(status.images,[image]);}finally{await s.close();}
 });
 test('收到 HTTP 头但 JSON 响应体卡住时仍超时退出',async()=>{

@@ -188,6 +188,8 @@ The source is Comfy-Org/Qwen-Image-2.1 revision `aacf31a6d48e707f352ecba714cee06
 
 ## 3. Address and settings format
 
+Use the direct root URL of a trusted service. Prefer local use and choose HTTPS for a remote service. Avoid short links, login pages and redirecting proxies. Development builds reject redirected responses or changes to the final URL, but Photoshop may already have sent data before the plugin can check. Review the recipient and inputs beside Generate before submitting.
+
 ### Configure the panel
 
 1. Open **Settings → Backend and models** and choose **ComfyUI**.
@@ -266,6 +268,8 @@ Background/scene and blending omit the ComfyUI grayscale guide; Photoshop still 
 <a id="api"></a>
 
 ## 5. Backend API contract
+
+Development builds validate the upload receipt. Preserve the exact PNG filename and `ps-ai` subfolder. If present, `type` must be `input`. Collision renames or changed paths stop generation. A lookup under the original task ID should provide a single node 8 output PNG of type `output`.
 
 Proxies and custom servers must preserve these semantics:
 

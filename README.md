@@ -2,17 +2,17 @@
 <h1 align="center">PS-AI</h1>
 <p align="center"><strong>简体中文</strong> · <a href="docs/README.en.md">English</a></p>
 
-**圈选要改的地方，把 AI 结果带回 Photoshop 图层。**
+**在 Photoshop 里圈定范围，比较 AI 候选，把选中的结果放回独立图层。**
 
-局部换材质、移除杂物、换背景、改服装，或为画面重新布光。先比较候选，再应用为带可编辑蒙版的新图层；原图层保留，一次撤销可撤回一次应用。
+适合需要保留原稿的局部修图、移除杂物、换背景和布光。用本机 ComfyUI 或已支持的图像平台生成，自己决定哪一张值得应用。普通编辑保留可调整的蒙版，一次撤销即可移除这次应用。
 
 [下载 0.7.0 正式版](https://github.com/ImMappyJ/ps-ai/releases/tag/v0.7.0) · [图文教程](docs/usage/USER_GUIDE.md) · [从零配置 ComfyUI](docs/setup/COMFYUI.md#beginner) · [连接云平台](docs/setup/PLATFORMS.md)
 
 <p align="center"><a href="assets/guide/070-overview.png"><img src="assets/guide/070-overview.png" width="960" alt="0.7.0 源码界面示意，不是 Photoshop 实拍"></a></p>
 
-上图展示 0.7.0 的三个工作区、12 个预设与指定参考素材 `3F3F3F.webp`；面板依据当前源码渲染，是界面示意，不是 Photoshop 录屏或新预设效果验收。可直接跟着[衣物改色与日落天空教程](docs/usage/USER_GUIDE.md#preset-walkthrough)操作。
+上图展示 0.7.0 的三个工作区、12 个预设与指定参考素材 `3F3F3F.webp`；图示由 0.7.0 源码渲染，实际效果取决于素材和模型。可直接跟着[衣物改色与日落天空教程](docs/usage/USER_GUIDE.md#preset-walkthrough)操作。
 
-> **版本说明：**本页对应 **0.7.0 正式版**。三个工作区收敛为 8 个模式，新增 12 个人像／风光提示预设；同时包含 0.6.1 之后的历史选区恢复、边缘融合、参考图读取、多图层预览和原 ICC 光影组修复。兼容 GGUF／Safetensors 路线与原有安全检查保留。新布局及预设已通过离线测试，安装面板与真实照片效果仍待实测；其他原生 API 记录保留各自的日期和范围。请核对“设置”中的版本／构建标识，历史截图不代表新版逐项验收。
+> **先看构建标识。** 上面的下载和页面示意对应 **0.7.0 正式版**。当前源码还有未发布的改动。带内容指纹的开发构建会在生成前显示接收方和输入范围，支持由图层透明度建立选区、分屏比较普通编辑、按来源和提示词搜索历史。请在“设置”中核对完整标识。旧截图和下方实测记录保留各自的验证范围。
 
 首次本地使用先选已有环境或新装环境，再按插件构建选择 GGUF 或原生 Safetensors 路线、复用匹配的三个模型角色；步骤见[从零配置 ComfyUI](docs/setup/COMFYUI.md#beginner)。指定原生 INT8 组合已完成真实推理与 PNG 检查，并以真实输出通过小型 RGB8/16 及一例大图的限定 Photoshop API 检查；这不代表已安装面板、照片回填或所有组合验收，见[实测范围](docs/setup/COMFYUI.md#native-tested)。
 
@@ -22,7 +22,7 @@
 2. **圈选并描述。** 打开图片副本，选模式、圈范围，点“预览选区”。橙色可改、蓝色保护、灰色只供参考；换背景时选要保留的主体，无需反选。
 3. **比较后应用。** 生成 1–4 张候选，检查结构、边缘和颜色，再“应用为新图层”；也可另存 PNG。生成时保持来源不变，断线到历史恢复原任务。
 
-创作页按“选择任务 → 来源与范围 → 生成与输出”排列；保护区、参考图和细项按需展开。模式与完整操作见[使用指南](docs/usage/USER_GUIDE.md)。
+**开发构建** 可以直接点选修图模式、候选数量和分辨率。小面板里点“更多设置”查看应用位置和位深，宽面板把这些选项放在右侧。点生成按钮旁的“详情”核对接收方和每张候选发送的内容。保护区限制回填范围，模型仍可能看到该区域。详见[编辑与比较](docs/usage/USER_GUIDE.md#current-ui)。
 
 ## 需要准备什么
 
@@ -78,17 +78,18 @@ powershell.exe -NoProfile -File .\scripts\install-ccx.ps1 -PackagePath $package
 
 ## 从源码构建
 
-使用 Node.js 24 和 PowerShell 7（`pwsh` 在 PATH 中）：
+使用 Node.js 24，CI 固定为 24.21.0。完整回归还需要 PowerShell 7，确保 `pwsh` 在 PATH 中。
 
 ```powershell
 git clone https://github.com/ImMappyJ/ps-ai.git
 cd ps-ai
 npm ci
-npm test
-npm run build
+npm run check
 ```
 
-在 Photoshop“首选项 → 增效工具”开启开发人员模式并重启，用 [UXP Developer Tool](https://developer.adobe.com/photoshop/uxp/2022/guides/devtool/) 加载 `dist/plugin/manifest.json`。`npm run package` 运行测试、类型检查和构建，再生成发行归档与 SHA256；已发布标签固定源码，分支文档可能更新更晚。
+`npm run check` 跑关键测试、类型检查并构建插件。用 `npm test` 单独运行完整回归。
+
+在 Photoshop“首选项 → 增效工具”中开启开发人员模式并重启，用 [UXP Developer Tool](https://developer.adobe.com/photoshop/uxp/2022/guides/devtool/) 加载 `dist/plugin/manifest.json`。需要分发包时运行 `npm run package`，它会执行快速检查，生成三个归档和 SHA-256 文件并离线核验内容。请使用空的 `release/` 或通过 `PSAI_RELEASE_DIR` 指定新目录。详见[构建与发行](docs/development/RELEASING.md)。
 
 ## 反馈与许可
 

@@ -1,4 +1,5 @@
-import {Bounds,Raster,checkSize,expandPixels,maskRaster,effectiveMask,resize,convertDepth,rasterDepth,rasterMax} from '../../imaging/image';
+import {mask16,readSelectionPlane} from '../../imaging/selection-plane';
+import {Bounds,Raster,checkSize,expandPixels,effectiveMask,resize,convertDepth,rasterDepth,rasterMax} from '../../imaging/image';
 import {retainSourceAlpha,backgroundEditMask,prepareBackgroundCandidate} from '../../imaging/composite';
 import {requireSourceProfile,hasSourceProfile} from '../../imaging/color';
 import type {SourceColorReader,SourceColorReason,SavedSourceColor} from './source-color';
@@ -15,7 +16,7 @@ import type {AssetContext} from '../backends/gateway-protocol';
 import {nativeLightingIdentity,colorHash,type NativeLightingSource,type NativeLightingIdentity} from '../../imaging/native-lighting';
 import type {PhotoshopLightingColor} from './lighting-color';
 export interface Snapshot {lightingColor?:NativeLightingIdentity;lightingOpaqueScope?:boolean;documentId:number;width:number;height:number;profile:string;mode:string;depth:unknown;nativeDepth?:8|16;historyId:number;sessionId:string;bounds:Bounds;mask:Uint8Array;sourceHash:string;sourceLayerIds?:number[];clipBaseLayerId?:number;requiresClipping?:boolean;colorReason?:SourceColorReason;backgroundComposite?:'subject-background-v1';blendOpaqueScope?:boolean;edgeBlend?:EdgeBlend;captureGeometry?:{kind:'relight-analysis'|'edit-analysis'|'blend-analysis';width:number;height:number}}
-export interface Capture {nativeLighting?:NativeLightingSource;snapshot:Snapshot;image:Raster;selectionMask:Uint8Array;protectionMask:Uint8Array;subjectMask?:Uint8Array;workingCopyOf?:number;documentName?:string}
+export interface Capture {selectionState?:string;nativeLighting?:NativeLightingSource;snapshot:Snapshot;image:Raster;selectionMask:Uint8Array;protectionMask:Uint8Array;subjectMask?:Uint8Array;workingCopyOf?:number;documentName?:string}
 export interface ReferenceRaster extends Raster {colorReason?:'assumed-srgb'}
 export interface CaptureOptions {context?:'selection'|'document';selection?:'edit'|'subject-background'|'document';preserveNativeDepth?:boolean;purpose?:'relight-analysis'|'blend-analysis'|'selection-asset'|'subject-asset';blendOutput?:'lighting-layers'|'full-result';assetPlacement?:AssetPlacement;analysisResolution?:number;retainedBytes?:number;edgeBlend?:number|'auto'}
 export interface EditAnalysisApplyOptions {preserveAlpha:boolean;assetContext?:AssetContext;subjectMask?:Uint8Array;protectionMask?:Uint8Array;signal?:AbortSignal;onProgress?:(done:number,total:number)=>void;retainedBytes?:number}
@@ -39,6 +40,20 @@ export class PhotoshopAdapter {
   }
   private profiled(doc:any):boolean {return hasSourceProfile(doc,this.ps.constants.ColorProfileType?.NONE);}
   private sourceState(doc:any,profileName=doc.colorProfileName):string {return JSON.stringify([doc.id,doc.width,doc.height,doc.mode,doc.bitsPerChannel,profileName,doc.colorProfileType,doc.activeHistoryState.id,doc.path,doc.saved,doc.quickMaskMode]);}
+  /** Bind a requested capture across local history and capability checks.
+   * The actual native capture still performs its own in-modal revalidation. */
+  guardRequestedCapture(documentId:number):()=>void {
+    const state=()=>{
+      const doc=this.activeDocument();
+      if(!doc||doc.id!==documentId)return;
+      return this.sourceState(doc)+'|'+JSON.stringify(doc.selection.bounds);
+    };
+    const expected=state();
+    return ()=>{
+      if(!expected||expected!==state())
+        throw new DiagnosticError('source-changed','capture','来源文档或选区已改变，已停止提交，请重新预览');
+    };
+  }
   private async savedColor(doc:any,file?:any,allowAssumed=false):Promise<Pick<SavedSourceColor,'reason'>|undefined> {
     // Photoshop has already applied any opening policy/conversion to a tagged
     // document. A stale disk declaration must never reinterpret those pixels.
@@ -269,10 +284,7 @@ export class PhotoshopAdapter {
     try {
       if(![8,16,32].includes(data.componentSize)||data.components!==1)throw new Error('选区没有返回可用的灰度数据');
       const values=await data.getData({chunky:true,fullRange:true});
-      const max=data.componentSize===16?65535:data.componentSize===32?1:255;
-      const gray=Uint8Array.from(values as ArrayLike<number>,v=>Math.round(Math.max(0,Math.min(1,v/max))*255));
-      const mapped=expandPixels(maskRaster(gray,data.width,data.height),result.sourceBounds,bounds,result.level??0);
-      const out=new Uint8Array(mapped.width*mapped.height);for(let i=0;i<out.length;i++)out[i]=mapped.rgba[i*4];return out;
+      return readSelectionPlane(values,data.componentSize,data.width,data.height,result.sourceBounds,bounds,result.level??0);
     } finally {data.dispose();await this.checkpoint('capture.selection.disposed');}
   }
   private needsClipping(image:Raster,mask:Uint8Array):boolean {
@@ -437,7 +449,7 @@ export class PhotoshopAdapter {
         visible(doc.layers);
         const colorReason=color?.reason??this.capturedColorReason(doc);
         const snapshot:Snapshot={documentId:doc.id,width:doc.width,height:doc.height,profile:doc.colorProfileName,mode:doc.mode,depth:doc.bitsPerChannel,nativeDepth:doc.bitsPerChannel===this.ps.constants.BitsPerChannelType.SIXTEEN?16:8,historyId:doc.activeHistoryState.id,sessionId:this.sessionId,bounds,mask,sourceHash:(hash>>>0).toString(16),sourceLayerIds,...(edge?{edgeBlend:edge}:{}),...(memory?{captureGeometry:{kind:blend?'blend-analysis' as const:editAnalysis?'edit-analysis' as const:'relight-analysis' as const,width:memory.width,height:memory.height}}:{}),...(editAnalysis||blend?{requiresClipping:nativeScan!.requiresClipping}:{}),...(blend?{blendOpaqueScope:nativeScan!.opaqueScope}:{}),...(nativeLighting?{lightingOpaqueScope:nativeScan!.opaqueScope}:{}),...(clipBaseLayerId===undefined?{}:{clipBaseLayerId}),...(colorReason?{colorReason}:{}),...(background?{backgroundComposite:'subject-background-v1' as const}:{})};
-        const captured:Capture={snapshot,image,selectionMask,protectionMask,...(profileBytes?{nativeLighting:{width:image.width,height:image.height,depth:nativeDepth,profileName:doc.colorProfileName,profileBytes,nativePixels:image.rgba,calibration:calibration!}}:{}),...(typeof doc.name==='string'?{documentName:doc.name}:{}),...(subjectMask?{subjectMask}:{}),...(copy?{workingCopyOf:original.id}:{})};
+        const captured:Capture={snapshot,image,...(pixelSelectionState===undefined?{}:{selectionState:pixelSelectionState}),selectionMask,protectionMask,...(profileBytes?{nativeLighting:{width:image.width,height:image.height,depth:nativeDepth,profileName:doc.colorProfileName,profileBytes,nativePixels:image.rgba,calibration:calibration!}}:{}),...(typeof doc.name==='string'?{documentName:doc.name}:{}),...(subjectMask?{subjectMask}:{}),...(copy?{workingCopyOf:original.id}:{})};
         if(!nativeLighting)beforeCommit?.(captured);pixelGuard();
         if(copy){await context.hostControl.unregisterAutoCloseDocument(copy.id);copyUnregistered=true;}
         pixelGuard();
@@ -493,7 +505,7 @@ export class PhotoshopAdapter {
       for(const strip of imageStrips(bounds)){
         if(context.isCancelled)throw new DiagnosticError('cancelled','capture','选区恢复已取消');guard();
         const gray=nativeMaskStrip(mask,bounds,strip);
-        try{data=await this.ps.imaging.createImageDataFromBuffer(sixteen?Uint16Array.from(gray,v=>v*257):gray,{width:strip.right-strip.left,height:strip.bottom-strip.top,components:1,colorSpace:'Grayscale',colorProfile:'Gray Gamma 2.2',...(sixteen?{fullRange:true}:{})});
+        try{data=await this.ps.imaging.createImageDataFromBuffer(sixteen?mask16(gray):gray,{width:strip.right-strip.left,height:strip.bottom-strip.top,components:1,colorSpace:'Grayscale',colorProfile:'Gray Gamma 2.2',...(sixteen?{fullRange:true}:{})});
           if(context.isCancelled)throw new DiagnosticError('cancelled','capture','选区恢复已取消');guard();
           await this.ps.imaging.putSelection({documentID:doc.id,imageData:data,replace:first,targetBounds:{left:strip.left,top:strip.top}});first=false;
         }finally{data?.dispose();data=undefined;}
@@ -594,10 +606,27 @@ export class PhotoshopAdapter {
     }finally{data.dispose();}
   }
   /** Read-only submission check, stricter than the owned-layer apply exception. */
+  // A proof for applying an earlier candidate or an owned layer replacement
+  // never authorizes a fresh submission. Do not hash a native mask on every upload.
   assertSourceCurrent(snapshot:Snapshot):void {
-    const doc=Array.from(this.ps.app.documents as any[]).find((d:any)=>d.id===snapshot.documentId);
-    if(!doc||doc.activeHistoryState.id!==snapshot.historyId)throw new Error('来源文档内容已改变，请重新读取原图');
-    this.validate(snapshot);
+    const doc=this.submissionDocument(snapshot);
+    if(doc.quickMaskMode)throw new DiagnosticError('source-changed','inference','请先退出快速蒙版模式');
+  }
+  private submissionDocument(snapshot:Snapshot):any {
+    const doc=Array.from(this.ps.app.documents as any[]).find(d=>d.id===snapshot.documentId);
+    if(!doc||snapshot.sessionId!==this.sessionId||doc.activeHistoryState.id!==snapshot.historyId||
+       doc.width!==snapshot.width||doc.height!==snapshot.height||doc.mode!==snapshot.mode||
+       doc.bitsPerChannel!==snapshot.depth||!this.profiled(doc)||doc.colorProfileName!==snapshot.profile){
+      throw new DiagnosticError('source-changed','inference','来源文档尺寸、颜色或内容状态已改变，请重新捕获');
+    }
+    return doc;
+  }
+  assertSubmissionSource(capture:Capture,requireActive=true):void {
+    const doc=this.submissionDocument(capture.snapshot);
+    if((requireActive&&this.activeDocument()?.id!==doc.id)||doc.quickMaskMode||
+       (capture.selectionState!==undefined&&capture.selectionState!==JSON.stringify(doc.selection.bounds))){
+      throw new DiagnosticError('source-changed','inference','来源文档或选区已改变，已停止提交，请重新预览');
+    }
   }
   async apply(snapshot:Snapshot,image:Raster,name:string,sourceAlpha?:Raster):Promise<number> {
     this.key(snapshot,true);
@@ -628,7 +657,7 @@ export class PhotoshopAdapter {
         // A hide-all mask establishes black everywhere, including outside the written patch.
         await this.checkpoint('apply.mask.create');
         await this.batch([{_obj:'select',_target:[{_ref:'layer',_id:layer.id}],makeVisible:false},{_obj:'make',new:{_class:'channel'},at:{_ref:'channel',_enum:'channel',_value:'mask'},using:{_enum:'userMaskEnabled',_value:'hideAll'}}]);
-        mask=await this.ps.imaging.createImageDataFromBuffer(sixteen?Uint16Array.from(snapshot.mask,v=>v*257):snapshot.mask,{width,height,components:1,colorSpace:'Grayscale',colorProfile:'Gray Gamma 2.2',...(sixteen?{fullRange:true}:{})});
+        mask=await this.ps.imaging.createImageDataFromBuffer(sixteen?mask16(snapshot.mask):snapshot.mask,{width,height,components:1,colorSpace:'Grayscale',colorProfile:'Gray Gamma 2.2',...(sixteen?{fullRange:true}:{})});
         await this.checkpoint('apply.mask.put');
         await this.ps.imaging.putLayerMask({documentID:doc.id,layerID:layer.id,imageData:mask,replace:false,targetBounds:{left:snapshot.bounds.left,top:snapshot.bounds.top}});
         if(clip){await this.checkpoint('apply.clip.create');layer.isClippingMask=true;}
@@ -700,7 +729,7 @@ export class PhotoshopAdapter {
             await this.checkpoint('apply.edit.putPixels');await this.ps.imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData:pixels,replace:false,targetBounds:{left:strip.left,top:strip.top}});
           }finally{pixels?.dispose();pixels=undefined;}progress();
           try{
-            mask=await this.ps.imaging.createImageDataFromBuffer(sixteen?Uint16Array.from(gray,v=>v*257):gray,{width:strip.right-strip.left,height:strip.bottom-strip.top,components:1,colorSpace:'Grayscale',colorProfile:'Gray Gamma 2.2',...(sixteen?{fullRange:true}:{})});
+            mask=await this.ps.imaging.createImageDataFromBuffer(sixteen?mask16(gray):gray,{width:strip.right-strip.left,height:strip.bottom-strip.top,components:1,colorSpace:'Grayscale',colorProfile:'Gray Gamma 2.2',...(sixteen?{fullRange:true}:{})});
             await this.checkpoint('apply.edit.mask.put');await this.ps.imaging.putLayerMask({documentID:doc.id,layerID:layer.id,imageData:mask,replace:false,targetBounds:{left:strip.left,top:strip.top}});
           }finally{mask?.dispose();mask=undefined;}progress();
         }
@@ -786,13 +815,25 @@ export class PhotoshopAdapter {
         await makeMask(group.id,'hideAll');
         for(const strip of strips){
           check(context);let data:any;
-          try{const start=(strip.top-snapshot.bounds.top)*width,gray=snapshot.mask.subarray(start,start+(strip.bottom-strip.top)*width);data=await this.ps.imaging.createImageDataFromBuffer(sixteen?Uint16Array.from(gray,v=>v*257):gray,{width,height:strip.bottom-strip.top,components:1,colorSpace:'Grayscale',colorProfile:'Gray Gamma 2.2',...(sixteen?{fullRange:true}:{})});await this.ps.imaging.putLayerMask({documentID:doc.id,layerID:group.id,imageData:data,replace:false,targetBounds:{left:strip.left,top:strip.top}});}finally{data?.dispose();}progress();
+          try{const start=(strip.top-snapshot.bounds.top)*width,gray=snapshot.mask.subarray(start,start+(strip.bottom-strip.top)*width);data=await this.ps.imaging.createImageDataFromBuffer(sixteen?mask16(gray):gray,{width,height:strip.bottom-strip.top,components:1,colorSpace:'Grayscale',colorProfile:'Gray Gamma 2.2',...(sixteen?{fullRange:true}:{})});await this.ps.imaging.putLayerMask({documentID:doc.id,layerID:group.id,imageData:data,replace:false,targetBounds:{left:strip.left,top:strip.top}});}finally{data?.dispose();}progress();
         }
         check(context);await context.hostControl.resumeHistory(suspension,true);pending=false;
         this.applications.set(this.key(snapshot),{documentId:doc.id,historyId:doc.activeHistoryState.id,layerId:group.id,sourceIdentity:this.sourceIdentity(snapshot)});if(verifiedProfile)this.lightingColor!.rememberWrittenProfile(doc.id,verifiedProfile);return group.id;
       }catch(error){if(pending)await context.hostControl.resumeHistory(suspension,false);throw error;}
       finally{await this.checkpoint('apply.layers.disposed');if(previous&&previous.id!==doc.id&&Array.from(this.ps.app.documents as any[]).some((d:any)=>d.id===previous.id))this.ps.app.activeDocument=previous;}
     },{commandName:'PS-AI 应用保细节光影层'});
+  }
+  /** Read-only eligibility for the last applied result. An Undo, a switch to
+   * another document or an intervening edit can invalidate a visible slider. */
+  appliedOpacity(documentId:number,layerId:number):number|undefined {
+    try{
+      const doc=this.ps.app.documents.length?this.ps.app.activeDocument:undefined;
+      if(!doc||doc.id!==documentId)return;
+      const historyId=doc.activeHistoryState.id;
+      if(![...this.applications.values()].some(a=>a.documentId===documentId&&a.layerId===layerId&&a.historyId===historyId))return;
+      const value=Array.from(doc.layers as any[]).find(layer=>layer.id===layerId)?.opacity;
+      return Number.isFinite(value)&&value>=0&&value<=100?value:undefined;
+    }catch{return;}
   }
   async opacity(documentId:number,layerId:number,value:number):Promise<void> {
     if(!Number.isFinite(value)||value<0||value>100)throw new Error('不透明度须为 0–100');
@@ -801,7 +842,7 @@ export class PhotoshopAdapter {
       const layer=doc&&Array.from(doc.layers as any[]).find((l:any)=>l.id===layerId);
       if(!layer)throw new Error('应用图层已关闭或移动，请使用 PS 图层面板');
       const authorized=[...this.applications.entries()].filter(([,a])=>a.documentId===documentId&&a.layerId===layerId&&a.historyId===doc.activeHistoryState.id);
-      if(!authorized.length)throw new Error('来源文档内容已改变，请在 PS 图层面板调整不透明度或重新读取原图');
+      if(!authorized.length||this.ps.app.activeDocument?.id!==documentId)throw new Error('来源文档内容已改变，请在 PS 图层面板调整不透明度或重新读取原图');
       layer.opacity=value;
       for(const [key,a] of authorized)this.applications.set(key,{...a,historyId:doc.activeHistoryState.id});
     },{commandName:'PS-AI 调整图层不透明度'});

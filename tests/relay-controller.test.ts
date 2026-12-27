@@ -25,3 +25,28 @@ test('occupied port cannot obtain a bearer or API key by claiming the expected p
   const relay=new RelayController(m.uxp,impostor);
   await assert.rejects(relay.saveKey('openai','private-key'),/身份|identity/i);assert.ok(seen.length);assert.ok(seen.every(i=>!i?.headers?.Authorization&&!String(i?.body).includes('private-key')));
 });
+
+test('a changed public handshake destination never advances to authenticated requests',async()=>{
+  const m=mock();
+  await new RelayController(m.uxp,m.transport).connect('openai','m');
+  const seen:string[]=[];
+  const transport=(async(url:string,init:RequestInit)=>{
+    seen.push(url);
+    const response=await m.transport(url,init);
+    return Object.defineProperty(response,'url',{value:url+'/changed'});
+  }) as typeof fetch;
+  const controller=new RelayController(m.uxp,transport);
+  await assert.rejects(controller.connect('openai','m'),/身份|identity/i);
+  assert.equal(seen.length,1);assert.ok(seen[0].endsWith('/handshake'));
+});
+
+test('each relay challenge uses fresh 256-bit randomness before sending the bearer',async()=>{
+  const harness=mock();
+  const controller=new RelayController(harness.uxp,harness.transport);
+  await controller.connect('gemini','gemini-2.5-flash-image');
+  await controller.connect('gemini','gemini-2.5-flash-image');
+  const nonces=harness.calls.filter(r=>r.url.endsWith('/handshake')).map(r=>r.init.headers['X-PSAI-Challenge']);
+  assert.ok(nonces.length>=2);
+  for(const challenge of nonces)assert.match(challenge,/^[a-f0-9]{64}$/);
+  assert.equal(new Set(nonces).size,nonces.length);
+});

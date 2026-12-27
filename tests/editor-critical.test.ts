@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {defaultSettings} from '../src/infrastructure/config/profile';
+import {panelHarness} from './uxp-harness';
+
+test('an edit can be drafted in a narrow panel, compared and applied only after an explicit choice',async()=>{
+  const h=await panelHarness({settings:defaultSettings(),panelWidth:300,uxpSelect:true});
+  try{
+    await h.wait();
+    const draft='保留褶皱\nBlue linen';
+    h.el('prompt').value=draft;h.event('prompt','input');
+    h.click('mode-remove');
+    assert.equal(h.el('mode').value,'remove');
+    assert.equal(h.el('prompt-group').style.display,'none');
+    h.click('mode-edit');h.click('expand-prompt');
+    h.click('quantity-2');
+    assert.equal(h.el('count').value,'2');
+    h.setPanelWidth(720);
+    h.el('language').value='en-US';h.change('language');await h.wait();
+    assert.equal(h.el('prompt').value,draft);
+    assert.equal(h.el('quantity-2').getAttribute('aria-pressed'),'true');
+    assert.equal(h.el('mode-edit').getAttribute('aria-pressed'),'true');
+    assert.equal(h.el('expand-prompt').getAttribute('aria-expanded'),'true');
+    assert.equal(h.requests.length,0);
+    assert.equal(h.appliedLayers.length,0);
+    h.click('expand-prompt');h.el('resolution').value='32';h.change('resolution');
+    h.click('capture');await h.wait();
+    assert.equal(h.el('selection-previews').style.display,'flex');
+    assert.equal(h.posts.length,0);
+    h.click('generate');await h.wait();
+    assert.equal(h.posts.length,2);
+    const records=h.records();
+    assert.equal(new Set(records.map(record=>record.id)).size,2);
+    assert.ok(records.every(record=>record.state==='ready'&&record.userPrompt===draft));
+    h.click('nav-results');
+    const move=h.el('previous-result').disabled?'next-result':'previous-result';
+    h.click(move);
+    assert.equal(h.el('apply').disabled,true);
+    h.click('apply');await h.wait();
+    assert.equal(h.appliedLayers.length,0);
+    h.click('compare-source');await h.wait();
+    assert.equal(h.el('apply').disabled,true);
+    h.click('apply');await h.wait();
+    assert.equal(h.appliedLayers.length,0);
+    h.click('compare-candidate');await h.wait();
+    h.click('apply');await h.wait();
+    assert.equal(h.appliedLayers.length,1);
+    h.click('back-to-editor');
+    assert.equal(h.el('nav-create').getAttribute('aria-selected'),'true');
+    assert.equal(h.el('prompt').value,draft);
+    assert.equal(h.posts.length,2);
+    assert.deepEqual(h.errors,[]);
+  }finally{await h.close();}
+});
+
+test('ordinary checks skip packaging, manual packages still build and verify once',async()=>{
+  const workflow=await readFile('.github/workflows/build.yml','utf8');
+  const {scripts}=JSON.parse(await readFile('package.json','utf8'));
+  assert.match(workflow,/if: github\.event_name != 'workflow_dispatch'\s+run: npm run check\b/);
+  assert.match(workflow,/if: github\.event_name == 'workflow_dispatch'\s+run: npm run package\b/);
+  assert.match(workflow,/uses: actions\/upload-artifact@\w+[^\n]*\n\s+if: github\.event_name == 'workflow_dispatch'/);
+  assert.doesNotMatch(workflow,/run: npm (?:run )?test\b/);
+  assert.match(workflow,/cancel-in-progress:.*github\.event_name != 'workflow_dispatch'/);
+  assert.match(workflow,/workflow_dispatch'.*github\.run_id.*github\.ref/);
+  assert.equal(scripts.check,'npm run test:critical && npm run build');
+  assert.match(scripts.build,/typecheck && node scripts\/build\.mjs/);
+  assert.equal(scripts.package,'npm run check && node scripts/package.mjs && node scripts/verify-package.mjs');
+  assert.match(scripts.test,/tests\/\*\.test\.ts/);
+  assert.doesNotMatch(scripts['test:critical'],/\*|--test-name-pattern/);
+  assert.match(scripts['test:critical'],/tests\/editor-critical\.test\.ts/);
+});

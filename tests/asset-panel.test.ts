@@ -174,10 +174,10 @@ test('explicit text assets use no current pixels and visibly offer only independ
 
 test('asset input and destination remain separate choices and language changes preserve literal prompt and input',async()=>{
   const h=await panelHarness({uxpSelect:true,output});try{
-    await h.wait();asset(h);assert.ok(h.el('asset-input'));assert.equal(h.el('asset-input').value,'selection-v1');assert.equal(h.el('destination').disabled,false);assert.equal(h.el('toggle-reference').parentElement.style.display,'none');
+    await h.wait();asset(h);assert.ok(h.el('asset-input'));assert.equal(h.el('asset-input').value,'selection-v1');assert.equal(h.el('destination').disabled,false);assert.equal(h.el('toggle-reference').style.display,'none');assert.equal(h.el('reference-options').style.display,'none');
     h.el('destination').value='document';h.change('destination');assert.equal(h.el('asset-input').value,'selection-v1');assert.equal(h.el('selection-tools').style.display,'block');assert.match(h.el('asset-input-help').textContent,/残留来源人物/);
     h.el('prompt').value='  原始 <image9> 提示  ';h.el('language').value='en-US';h.change('language');await h.wait();assert.equal(h.el('asset-input').value,'selection-v1');assert.equal(h.el('asset-input').displayedCaption,'Reference current image and selection');assert.equal(h.el('prompt').value,'  原始 <image9> 提示  ');assert.match(h.el('asset-input-help').textContent,/source people, background or guide/);
-    h.el('asset-input').value='text';h.change('asset-input');h.el('mode').value='costume';h.change('mode');assert.equal(h.el('asset-input-group').style.display,'none');assert.equal(h.el('destination').disabled,false);assert.equal(h.el('toggle-reference').parentElement.style.display,'block');
+    h.el('asset-input').value='text';h.change('asset-input');h.el('mode').value='costume';h.change('mode');assert.equal(h.el('asset-input-group').style.display,'none');assert.equal(h.el('destination').disabled,false);assert.equal(h.el('toggle-reference').style.display,'block');assert.equal(h.el('reference-options').style.display,'block');
     for(const id of ['preserve-alpha','align-subject'])assert.equal(h.el(id).checked,true);
   }finally{await h.close();}
 });

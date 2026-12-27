@@ -104,6 +104,15 @@ test('durable clear keeps an undeleted focused Result and opacity target after i
   const requests=h.requests.length;h.click('confirm-clear-history');await h.wait();
   assert.equal(failures,1);assert.deepEqual(h.records().map(item=>item.id),[first]);assert.deepEqual(h.historyRows().map(node=>node.getAttribute('data-history-id')),[first]);assert.equal(h.el('history-id').value,first);assert.equal(h.el('history-selected-count').textContent,'已勾选 0 条');assert.equal(h.el('pending-notice').style.display,'none');assert.equal(h.el('history-clear-confirmation').style.display,'none');
   assert.equal(h.el('candidate-select').children.length,1);assert.equal(h.el('candidates').children.length,1);assert.equal(h.el('apply').disabled,false);assert.equal(h.el('export').disabled,false);assert.notEqual(h.el('applied-opacity').style.display,'none');assert.equal(h.files[second+'-output.png'],undefined);assert.equal(image.getAttribute('src'),null);assert.ok(h.errors.some(error=>error.message==='Injected survivor repaint failure'));assert.notEqual(JSON.parse(h.el('diagnostic-details').value).code,'pending-task');assert.equal(h.requests.length,requests);
+  // The enabled footer offers a local repaint, never a blind apply.
+  const layerCount=h.appliedLayers.length;
+  h.click('nav-results');
+  assert.equal(h.el('apply').getAttribute('data-candidate-action'),'retry-preview');
+  h.click('apply');await h.wait();
+  assert.ok(image.getAttribute('src'));
+  assert.equal(h.el('apply').getAttribute('data-candidate-action'),'apply');
+  assert.equal(h.appliedLayers.length,layerCount);
+  assert.equal(h.requests.length,requests);
  }finally{await h.close();}
 });
 

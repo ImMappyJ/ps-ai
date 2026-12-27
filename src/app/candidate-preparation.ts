@@ -1,5 +1,5 @@
 import type {JobRecord} from '../generation/jobs';
-import {decodeModelPng,decodePng,resize,maskRaster,rasterDepth,rasterMax,type Raster} from '../imaging/image';
+import {decodeModelPng,decodePng,resize,resizeEditMask,rasterDepth,rasterMax,type Raster} from '../imaging/image';
 import {prepareEditCandidate,prepareEditModel,prepareBackgroundCandidate,backgroundEditMask,retainSourceAlpha} from '../imaging/composite';
 import {editBehavior,backgroundCoverage} from '../features/editing/edit-behavior';
 import {isBackgroundMode} from '../generation/intent';
@@ -295,7 +295,28 @@ async function blendInputs(record:JobRecord,read:ReadBinary,raw?:Raster,outputBy
 /** Display-only source loading verifies the saved task; it never renews Photoshop authority. */
 export async function loadCandidateSource(record:JobRecord,read:ReadBinary,retainedBytes=0):Promise<Raster>{
   if(record.blend!==undefined)return (await blendInputs(record,read,undefined,0,retainedBytes)).source;
-  assertTaskNames(record);return decodePng(await read(`${record.id}-source.png`));
+  assertTaskNames(record);
+  const snapshot=record.snapshot as Snapshot|undefined;
+  if(!snapshot||!snapshot.bounds||!snapshot.sourceHash||(record.params as any)?.outputKind!=='edit')
+    throw editAnalysisHistoryError();
+  const geometry=snapshot.captureGeometry,b=snapshot.bounds;
+  const width=geometry?.width??b.right-b.left,height=geometry?.height??b.bottom-b.top;
+  checkDocumentSize(width,height);
+  // Account for input, PNG inflation, an independent RGBA raster and bounded
+  // display copies. A stale or oversized entry cannot dictate decode geometry.
+  const pixels=width*height;
+  if(pixels>16_000_000||!Number.isSafeInteger(retainedBytes)||retainedBytes<0||
+     retainedBytes+pixels*32+96_000_000>IMAGE_BUDGETS.workingBytes)throw editAnalysisHistoryError();
+  const bytes=await read(`${record.id}-source.png`);
+  if(bytes.length<33||retainedBytes+pixels*32+bytes.byteLength+64_000_000>IMAGE_BUDGETS.workingBytes)
+    throw editAnalysisHistoryError();
+  const header=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  if(header.getUint32(16)!==width||header.getUint32(20)!==height)throw editAnalysisHistoryError();
+  const source=decodePng(bytes);
+  let hash=2166136261;
+  for(const value of source.rgba)hash=Math.imul(hash^value,16777619);
+  if((hash>>>0).toString(16)!==snapshot.sourceHash)throw editAnalysisHistoryError();
+  return source;
 }
 export async function prepareAssetCompositePreview(record:JobRecord,bytes:Uint8Array,read:ReadBinary,retainedBytes=0):Promise<Raster>{
   if(!selectionAssetContext(record))throw editAnalysisHistoryError();
@@ -496,8 +517,7 @@ export async function prepareCandidate(record:JobRecord,bytes:Uint8Array,read:Re
     const source=decodePng(sourceBytes);
     if(edge){let hash=2166136261;for(const value of source.rgba)hash=Math.imul(hash^value,16777619);if((hash>>>0).toString(16)!==snapshot.sourceHash||rasterDepth(source)!==snapshot.nativeDepth)throw editAnalysisHistoryError();}
     const backgroundMasks=snapshot.backgroundComposite==='subject-background-v1'?await restoreBackgroundMasks(record,snapshot,source,read):undefined;
-    const maskImage=resize(maskRaster(snapshot.mask,source.width,source.height),image.width,image.height);
-    const mask=new Uint8Array(image.width*image.height);for(let i=0;i<mask.length;i++)mask[i]=maskImage.rgba[i*4];
+    const mask=resizeEditMask(snapshot.mask,source.width,source.height,image.width,image.height);
     const behavior=editBehavior(params.mode,params,record.backend??'comfyui');
     if(isBackgroundMode(params.mode)&&backgroundCoverage(image,mask)<.9)warning='背景区域仍有明显透明部分，未生成完整场景。请重新生成；此候选可另存检查，暂不回填。';
     if(backgroundMasks){if(!warning)image=prepareBackgroundCandidate(image,source,backgroundMasks.subject,backgroundMasks.protection);}

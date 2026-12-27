@@ -4,9 +4,18 @@
 
 ## The two workflows
 
-[Build packages](../../.github/workflows/build.yml) retains `main` pushes, PRs and manual builds. Only manual runs upload ordinary Actions artifacts; it does not write GitHub Releases. [Release](../../.github/workflows/release.yml) handles `v*` tag pushes or manual requests from the default branch. Automation takes effect after these files and release scripts are deployed to GitHub's default branch. Local uncommitted or unpushed code is absent from remote builds.
+[Build packages](../../.github/workflows/build.yml) runs `npm run check` on pushes to `main` and on PRs. A newer check supersedes older runs for the same event and ref. Each manual build runs `npm run package` once and uploads ordinary Actions artifacts independently. [Release](../../.github/workflows/release.yml) handles `v*` tag pushes and manual requests from the default branch. Changes reach GitHub after a push.
 
-The Release build job has `contents: read`: it resolves an existing remote tag, validates source and versions, installs locked dependencies and runs `npm run package` once, including tests, type checking and build. It verifies archives in a dedicated directory and uploads this batch's artifact. Only a non-dry-run publish job gets `contents: write`. It downloads the exact artifact ID from the build, verifies the same bytes, creates a draft, uploads missing assets, verifies remote content and publishes the draft. It does not install dependencies or rebuild.
+| Local command | Coverage |
+| --- | --- |
+| `npm run test:critical` | Editing through application, source rechecks, image color, workflow inputs, submission, cancellation, job deduplication and CI routing. [package.json](../../package.json) lists the files explicitly. |
+| `npm run check` | Critical tests, TypeScript checking and builds of the plugin and gateway |
+| `npm test` | Standalone full regression suite, including large images, history, lighting, transport and release guards. Use for deeper investigations and pre-release checks. |
+| `npm run package` | Run `check`, then create and verify all three archives and checksum files |
+
+Critical tests share a Node process. Each panel has its own simulated host, document and storage. The full suite retains file isolation. Prioritize tests that catch incorrect writes, duplicate submissions and broken builds when maintaining the critical list.
+
+The Release build job has `contents: read`. It resolves an existing remote tag, validates the source and version, installs locked dependencies and runs the tagged source’s `npm run package` once. Older tags retain their own scripts. The job verifies archives in a dedicated directory and uploads the batch. Only a non-dry-run publish job gets `contents: write`. It downloads the exact artifact ID, verifies the same bytes, creates a draft, uploads missing assets, checks remote content and publishes the draft. Publication reuses the original build without installing dependencies.
 
 Both jobs pin control scripts directly to the event's `github.workflow_sha`. Manual requests must select the repository default branch's workflow definition, checked before any checkout. Tag requests use the tag's workflow definition and require its control commit to equal the resolved source commit. The resolver also requires control ancestry in the default branch and source ancestry in `main`; the exact source SHA is built in a separate checkout. Publication rechecks the tag object and source; tag drift fails. Per-tag runs and all publication jobs have concurrency protection that does not cancel running work.
 
@@ -24,7 +33,7 @@ Built, CCX and Portable manifests and asset filenames must also match. Validatio
 
 Run `npm ci` and `npm run package` on the intended release source. Inspect all three archives, licenses, hashes and the compatibility manifest, and validate CCX and Portable installation separately. Photoshop color, alpha, 16-bit, undo, controls and real inference require manual acceptance. Ordinary CI does not run Photoshop, GPU inference, model downloads or paid providers. Record passed and unverified items, and maintain the [bilingual notes template](../../config/release-notes.md). Notes and guides come from the target tag; newer `main` documentation does not describe an older release.
 
-Local tests execute the actual PowerShell workflow guards and require PowerShell 7 with `pwsh` on PATH. GitHub's Windows runner already provides it.
+The full `npm test` suite executes the PowerShell workflow guards and requires PowerShell 7 with `pwsh` on PATH. The fast checks use the project’s Node toolchain.
 
 ## First deployment and subsequent releases
 
@@ -56,7 +65,17 @@ Each version `X.Y.Z` publishes:
 
 The manifest does not hash itself. Its hash is bound by the build output and draft identity. SHA256 files and the manifest provide integrity checks, not signatures or build attestations. Remote verification requires the exact asset set, sizes and digests; an unavailable digest requires downloading that asset and hashing its bytes. The outer Actions artifact ZIP is a transport container.
 
-Local `npm run package` still writes to `release/`. `PSAI_RELEASE_DIR` selects a new dedicated directory; an explicit nonempty directory fails without deleting old packages. Automated releases set `PSAI_SOURCE_REF` to the source SHA so environment-package links to repository development guides stay tied to that source.
+Local `npm run package` defaults to `release/`. Choose a fresh directory. Packaging stops if the directory contains files. For example, in PowerShell
+
+```powershell
+$env:PSAI_RELEASE_DIR = 'artifacts/local-packages-01'
+npm run package
+npm run verify:package -- --dir $env:PSAI_RELEASE_DIR --json
+```
+
+The build fingerprints the runtime with a constant identity, then embeds the first 12 characters in the panel build ID. Find the full fingerprint and hashes of the resulting files in `artifacts/build-runtime.json`. Local verification requires matching source, dependencies, Git state and `dist/plugin`. It rebuilds in memory, compares runtime files and verifies the three archives, manifests, resources, licenses, documentation links and SHA-256 hashes. Packaging runs this check automatically. Fixed archive timestamps make it possible to compare bytes across identical inputs. The automated workflow sets `PSAI_SOURCE_REF` to the source SHA. Use the same value when verifying that batch.
+
+`npm run benchmark:imaging` runs five iterations on synthetic 16-bit data and reports median times and output hashes. Use the same machine and Node version, then compare hashes before comparing times. Photoshop interaction, inference, installation and release acceptance need separate checks.
 
 ## Failure recovery
 

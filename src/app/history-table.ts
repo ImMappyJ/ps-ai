@@ -1,14 +1,17 @@
 import {blocksGeneration,type JobRecord} from '../generation/jobs';
-import {t} from '../localization/i18n';
+import {english,t} from '../localization/i18n';
 
 const PAGE_SIZE=20;
-const STATE_LABELS:Record<string,string>={created:'待提交',submitting:'提交中',queued:'已排队',running:'生成中',unknown:'状态未知',cancelling:'取消确认中',downloading:'下载中',ready:'候选就绪',failed:'生成失败',cancelled:'已取消','output-error':'输出异常'};
+const STATE_LABELS:Record<string,string>={'not-submitted':'未发起生成',created:'待提交',submitting:'提交中',queued:'已排队',running:'生成中',unknown:'状态未知',cancelling:'取消确认中',downloading:'下载中',ready:'候选就绪',failed:'生成失败',cancelled:'已取消','output-error':'输出异常'};
 const MODES:Record<string,string>={edit:'局部物体 / 材质修改',remove:'移除杂物',background:'换背景（选择主体）',effect:'特效素材',costume:'服装 / 道具修复',reference:'角色参考辅助',scene:'场景替换',atmosphere:'氛围素材',relight:'光影重塑',blend:'溶图',generate:'文字生图'};
 interface HistoryTableHost {busy():boolean;changed():void;refresh():void;focused?():void}
-export function historyTaskType(record:JobRecord):string {
+function taskLabel(record:JobRecord):string {
   const params=record.params as {mode?:string;workspace?:string}|undefined;
-  return t(MODES[params?.mode??'']??(params?.workspace==='t2i'?'文字生图':'未保存任务类型'));
+  const key=params?.mode??'';
+  return Object.prototype.hasOwnProperty.call(MODES,key)?MODES[key]:
+    params?.workspace==='t2i'?'文字生图':'未保存任务类型';
 }
+export function historyTaskType(record:JobRecord):string {return t(taskLabel(record));}
 export function historyPrompt(record:JobRecord):string {
   const mode=(record.params as {mode?:string}|undefined)?.mode;
   if(mode==='remove')return t('内置移除指令');
@@ -35,8 +38,37 @@ export class HistoryTable {
   private revealId?:string;
   private revision=0;
   private renderKey='';
+  private query='';
+  private matching:readonly JobRecord[]=[];
+  private pending:readonly JobRecord[]=[];
+
+  // Never index compiled prompts, endpoints, graph data or cached images.
+  private indexMatches(){
+    const q=this.query;
+    this.matching=q?this.records.filter(r=>{
+      const label=taskLabel(r);
+      return [r.id,r.userPrompt,r.sourceName,(r.params as {mode?:unknown})?.mode,label,english[label]]
+        .some(field=>typeof field==='string'&&field.toLowerCase().includes(q));
+    }):this.records;
+    this.pending=this.matching.filter(blocksGeneration);
+  }
+  private search(value:string){
+    const q=value.trim().toLowerCase().slice(0,160);
+    if(this.query===q)return;
+    this.query=q;this.page=0;this.revealId=undefined;
+    this.indexMatches();
+    this.checked.clear();this.selectVisible();this.displayChanged();
+    this.el('history-rows').scrollTop=0;
+  }
   constructor(private root:HTMLElement,private host:HistoryTableHost){
-    root.innerHTML='<div class="history-filters"><button id="history-all" type="button"></button><button id="history-unresolved" type="button"></button><button id="history-refresh" type="button"></button></div><div class="history-check-tools"><button id="history-check-all" type="button"></button><button id="history-check-none" type="button"></button><span id="history-selected-count" class="hint" role="status"></span></div><div id="history-table" role="table"><div class="history-row history-header" role="row"><span class="history-check-cell" role="columnheader"></span><span class="history-date" role="columnheader"></span><span class="history-type" role="columnheader"></span><span class="history-prompt" role="columnheader"></span></div><div id="history-rows" role="rowgroup"></div></div><p id="history-empty" class="hint" role="status"></p><div class="history-pagination"><button id="history-prev" type="button"></button><span id="history-page" class="hint" role="status"></span><button id="history-next" type="button"></button></div>';
+    root.innerHTML='<div class="history-filters"><button id="history-all" type="button"></button><button id="history-unresolved" type="button"></button><button id="history-refresh" type="button"></button></div><div class="history-query"><input id="history-search" type="text" maxlength="160"><button id="history-search-clear" type="button">×</button><button id="history-check-all" type="button"></button></div><div class="history-check-tools" id="history-bulk"><button id="history-check-none" type="button"></button><span id="history-selected-count" class="hint" role="status"></span></div><div id="history-table" role="table"><div class="history-row history-header" role="row"><span class="history-check-cell" role="columnheader"></span><span class="history-date" role="columnheader"></span><span class="history-type" role="columnheader"></span><span class="history-prompt" role="columnheader"></span></div><div id="history-rows" role="rowgroup"></div></div><p id="history-empty" class="hint" role="status"></p><div class="history-pagination"><button id="history-prev" type="button"></button><span id="history-page" class="hint" role="status"></span><button id="history-next" type="button"></button></div>';
+    const search=this.el('history-search') as HTMLInputElement;
+    const changed=()=>{if(!this.host.busy())this.search(search.value);};
+    search.addEventListener('input',changed);search.addEventListener('change',changed);
+    this.el('history-search-clear').addEventListener('click',()=>{
+      if(this.host.busy())return;
+      search.value='';this.search('');search.focus?.();
+    });
     for(const filter of ['all','unresolved'] as const)this.el(`history-${filter}`).addEventListener('click',()=>{
       if(host.busy())return;this.filter=filter;this.page=0;this.checked.clear();this.selectVisible();this.displayChanged();
     });
@@ -65,14 +97,14 @@ export class HistoryTable {
   get selectionRevision():number{return this.revision;}
   clearChecked():void {this.checked.clear();this.revision++;this.refresh();}
   private el(id:string):HTMLElement{return this.root.querySelector(`#${id}`)!;}
-  private filtered():readonly JobRecord[]{return this.filter==='all'?this.records:this.records.filter(blocksGeneration);}
+  private filtered():readonly JobRecord[]{return this.filter==='all'?this.matching:this.pending;}
   private pages():number{return Math.max(1,Math.ceil(this.filtered().length/PAGE_SIZE));}
   private visible():readonly JobRecord[]{return this.filtered().slice(this.page*PAGE_SIZE,(this.page+1)*PAGE_SIZE);}
   private selectVisible():void {if(!this.visible().some(record=>record.id===this.selected))this.selected=this.visible()[0]?.id;}
   private displayChanged():void {this.revision++;this.refresh();this.host.changed();}
   setRecords(records:readonly JobRecord[],options:{selectId?:string;preferPending?:boolean}={}):void {
-    this.records=records;this.revision++;
-    const present=new Set(records.map(r=>r.id));for(const id of this.checked)if(!present.has(id))this.checked.delete(id);
+    this.records=records;this.revision++;this.indexMatches();
+    const present=new Set(this.filtered().map(r=>r.id));for(const id of this.checked)if(!present.has(id))this.checked.delete(id);
     const preferred=options.selectId??(options.preferPending?records.find(blocksGeneration)?.id:undefined);
     if(preferred&&this.reveal(preferred))return;
     this.page=Math.min(this.page,this.pages()-1);
@@ -83,7 +115,13 @@ export class HistoryTable {
   /** Reveal is programmatic while locked; scrolling waits for visible, unlocked layout. */
   reveal(id:string):boolean {
     if(!this.records.some(record=>record.id===id))return false;
-    if(!this.filtered().some(record=>record.id===id)){this.filter='all';this.checked.clear();}
+    if(!this.filtered().some(record=>record.id===id)){
+      if(!this.matching.some(r=>r.id===id)){
+        this.query='';(this.el('history-search') as HTMLInputElement).value='';this.indexMatches();
+      }
+      if(!this.filtered().some(r=>r.id===id))this.filter='all';
+      this.checked.clear();
+    }
     this.selected=id;this.revealId=id;this.revision++;this.page=Math.floor(this.filtered().findIndex(record=>record.id===id)/PAGE_SIZE);this.refresh();return true;
   }
   scrollRevealed():void {
@@ -95,13 +133,22 @@ export class HistoryTable {
     this.revealId=undefined;
   }
   refresh():void {
-    const busy=this.host.busy(),pending=this.records.filter(blocksGeneration).length,doc=this.root.ownerDocument;
-    const key=JSON.stringify([busy,this.selected,[...this.checked],this.filter,this.page,this.records.length,pending,t('历史记录'),this.visible().map(record=>[record.id,record.state,record.tracking,record.createdAt,(record.params as any)?.mode,(record.params as any)?.workspace,record.userPrompt])]);
+    const busy=this.host.busy(),pending=this.pending.length,doc=this.root.ownerDocument;
+    const compact=(this.root.clientWidth||doc.defaultView?.innerWidth||1000)<420;
+    const key=JSON.stringify([busy,compact,this.selected,[...this.checked],this.filter,this.page,this.query,this.matching.length,pending,t('历史记录'),this.visible().map(record=>[record.id,record.state,record.tracking,record.createdAt,(record.params as any)?.mode,(record.params as any)?.workspace,record.userPrompt])]);
     if(key===this.renderKey)return;this.renderKey=key;
-    for(const [filter,count,label] of [['all',this.records.length,'全部（{0}）'],['unresolved',pending,'未确认（{0}）']] as const){
+    const search=this.el('history-search') as HTMLInputElement;
+    search.disabled=busy;
+    search.setAttribute('placeholder',t(compact?'搜索历史':'搜索提示词、来源、模式或 ID'));
+    search.setAttribute('aria-label',t('搜索提示词、来源、模式或 ID'));
+    const reset=this.el('history-search-clear') as HTMLButtonElement;
+    reset.setAttribute('aria-label',t('清空搜索'));reset.disabled=busy;reset.style.display=this.query?'block':'none';
+    this.el('history-bulk').style.display=this.checked.size?'flex':'none';
+    for(const [filter,count,label] of [['all',this.matching.length,'全部（{0}）'],['unresolved',pending,'未确认（{0}）']] as const){
       const button=this.el(`history-${filter}`) as HTMLButtonElement;button.textContent=t(label,count);button.disabled=busy;button.setAttribute('aria-pressed',String(this.filter===filter));button.classList.toggle('active',this.filter===filter);
     }
-    for(const [id,label,disabled] of [['history-refresh','刷新记录',busy],['history-check-all','全选当前筛选（所有页）',busy||!this.filtered().length],['history-check-none','取消全部勾选',busy||!this.checked.size]] as const){const button=this.el(id) as HTMLButtonElement;button.textContent=t(label);button.disabled=disabled;}
+    for(const [id,label,disabled] of [['history-refresh','刷新记录',busy],['history-check-all',compact?'全选所有页':'全选当前筛选（所有页）',busy||!this.filtered().length],['history-check-none','取消全部勾选',busy||!this.checked.size]] as const){const button=this.el(id) as HTMLButtonElement;button.textContent=t(label);button.disabled=disabled;}
+    this.el('history-check-all').setAttribute('aria-label',t('全选当前筛选（所有页）'));
     this.el('history-selected-count').textContent=t('已勾选 {0} 条',this.checked.size);
     const table=this.el('history-table');table.setAttribute('aria-label',t('历史记录'));table.setAttribute('aria-busy',String(busy));
     const labels=['选择','保存时间','任务类型','提示词'];Array.from(table.querySelectorAll('[role="columnheader"]')).forEach((node,i)=>node.textContent=t(labels[i]));
@@ -119,9 +166,10 @@ export class HistoryTable {
       const prompt=cell('history-prompt'),text=doc.createElement('span');text.className='history-prompt-text';text.textContent=historyPrompt(record);prompt.appendChild(text);
       const button=doc.createElement('button');button.type='button';button.className='history-select';button.textContent=t('查看详情');button.setAttribute('aria-label',t('选择任务 {0}',record.id));button.setAttribute('aria-pressed',String(selected));button.disabled=busy;prompt.appendChild(button);body.appendChild(row);
     }
-    const empty=this.el('history-empty');empty.style.display=this.filtered().length?'none':'block';empty.textContent=t(this.filter==='unresolved'?'没有未确认任务':'暂无历史记录');
+    table.style.display=this.filtered().length?'flex':'none';
+    const empty=this.el('history-empty');empty.style.display=this.filtered().length?'none':'block';empty.textContent=t(this.query?'没有匹配的记录':this.filter==='unresolved'?'没有未确认任务':'暂无历史记录');
     const previous=this.el('history-prev') as HTMLButtonElement,next=this.el('history-next') as HTMLButtonElement;previous.textContent=t('上一页');next.textContent=t('下一页');previous.disabled=busy||this.page===0;next.disabled=busy||this.page>=this.pages()-1;
     this.el('history-page').textContent=t('第 {0} / {1} 页 · {2} 条',this.page+1,this.pages(),this.filtered().length);
-    this.el('history-page').parentElement!.style.display=this.filtered().length?'flex':'none';body.scrollTop=scrollTop;
+    this.el('history-page').parentElement!.style.display=this.pages()>1?'flex':'none';body.scrollTop=scrollTop;
   }
 }

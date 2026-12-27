@@ -1,4 +1,4 @@
-import {convertDepth,encodePng,resize,type Raster} from '../imaging/image';
+import {convertDepth,encodePng,resize,rasterDepth,type Raster} from '../imaging/image';
 import {t,english} from '../localization/i18n';
 import type {Stage} from '../diagnostics/diagnostics';
 
@@ -49,6 +49,8 @@ export class ResultNavigation {
   private latest=0;
   private pending?:{intent:number;candidateId:string};
   begin():number {this.pending=undefined;return ++this.latest;}
+  /** A manual result choice takes precedence over a deferred automatic jump. */
+  dismiss():void {this.pending=undefined;}
   complete(intent:number,ids:readonly string[],selectedId?:string):void {if(intent===this.latest&&ids.length)this.pending={intent,candidateId:selectedId&&ids.includes(selectedId)?selectedId:ids[0]};}
   take(available:readonly string[],ready:boolean,enabled=true):string|undefined {const pending=this.pending;if(!pending)return;if(!enabled||pending.intent!==this.latest||!available.includes(pending.candidateId)){this.pending=undefined;return;}if(!ready)return;this.pending=undefined;return pending.candidateId;}
 }
@@ -70,6 +72,7 @@ export class SourceCaption {
   show(value:string|SourceCaptionDetails):void {this.current=value;this.render();}
   render():void {
     const info=this.current;
+    this.node.style.display=info==='先圈选编辑范围。保护区可保留人物与重要细节。'?'none':'block';
     const assumed=typeof info!=='string'&&info.colorReason==='assumed-srgb';
     if(this.warning){this.warning.style.display=assumed?'block':'none';this.warning.textContent=assumed?t('无法确认原色彩空间，已在独立 sRGB 副本中继续；颜色可能有偏差，原文档未修改。'):'';}
     if(typeof info==='string'){this.node.textContent=t(info);return;}
@@ -128,9 +131,19 @@ export function setCandidateCardState(card:HTMLElement,selected:boolean,busy:boo
 export class PanelViews {
   private page:PanelPage='create';
   constructor(private root:Document,private changed:(page:PanelPage)=>void=()=>{}){
-    for(const node of Array.from(root.querySelectorAll<HTMLElement>('[data-panel-nav]'))){
+    const tabs=Array.from(root.querySelectorAll<HTMLElement>('[data-panel-nav]'));
+    tabs.forEach((node,index)=>{
       node.addEventListener('click',()=>this.show(node.getAttribute('data-panel-nav') as PanelPage));
-    }
+      node.addEventListener('keydown',event=>{
+        if(event.altKey||event.metaKey||event.ctrlKey||event.isComposing)return;
+        const to=event.key==='Home'?0:event.key==='End'?tabs.length-1:
+          event.key==='ArrowRight'?(index+1)%tabs.length:event.key==='ArrowLeft'?(index+tabs.length-1)%tabs.length:-1;
+        if(to<0)return;
+        event.preventDefault();
+        this.show(tabs[to].getAttribute('data-panel-nav') as PanelPage);
+        tabs[to].focus();
+      });
+    });
     this.show('create');
   }
   get current():PanelPage{return this.page;}
@@ -143,6 +156,7 @@ export class PanelViews {
     for(const node of Array.from(this.root.querySelectorAll<HTMLElement>('[data-panel-nav]'))){
       const active=node.getAttribute('data-panel-nav')===page;
       node.classList.toggle('active',active);node.setAttribute('aria-selected',String(active));
+      node.setAttribute('tabindex',active?'0':'-1');
     }
     for(const node of Array.from(this.root.querySelectorAll<HTMLElement>('[data-panel-action]'))){
       node.style.display=node.getAttribute('data-panel-action')===page?'flex':'none';
@@ -175,12 +189,26 @@ export class CandidatePreview {
 /** Checkerboard is applied to an independent sRGB8 display copy only. */
 export async function displayPreview(image:Raster,size=240):Promise<string> {
   const scale=Math.min(1,size/Math.max(image.width,image.height));
-  const thumb=convertDepth(resize(image,Math.max(1,Math.round(image.width*scale)),Math.max(1,Math.round(image.height*scale))),8);
+  const width=Math.max(1,Math.round(image.width*scale)),height=Math.max(1,Math.round(image.height*scale));
+  const same=width===image.width&&height===image.height;
+  // Either conversion or resize must own the pixels before the checkerboard pass.
+  const scaled=same?image:resize(image,width,height);
+  const thumb=!same&&rasterDepth(scaled)===8?scaled:convertDepth(scaled,8);
   for(let y=0;y<thumb.height;y++)for(let x=0;x<thumb.width;x++){
     const i=(y*thumb.width+x)*4,a=thumb.rgba[i+3]/255,bg=((Math.floor(x/12)+Math.floor(y/12))%2)?105:160;
     for(let c=0;c<3;c++)thumb.rgba[i+c]=Math.round(thumb.rgba[i+c]*a+bg*(1-a));thumb.rgba[i+3]=255;
   }
-  const bytes=encodePng(thumb),alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';let encoded='';
-  for(let i=0;i<bytes.length;i+=3){const n=(bytes[i]<<16)|((bytes[i+1]??0)<<8)|(bytes[i+2]??0);encoded+=alphabet[n>>>18]+alphabet[(n>>>12)&63]+(i+1<bytes.length?alphabet[(n>>>6)&63]:'=')+(i+2<bytes.length?alphabet[n&63]:'=');}
-  return 'data:image/png;base64,'+encoded;
+  const bytes=encodePng(thumb),alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const chunks=['data:image/png;base64,'];
+  // Keep string chains bounded on UXP, including 100% views.
+  for(let start=0;start<bytes.length;start+=12288){
+    const end=Math.min(bytes.length,start+12288);
+    let part='';
+    for(let i=start;i<end;i+=3){
+      const n=(bytes[i]<<16)|((bytes[i+1]??0)<<8)|(bytes[i+2]??0);
+      part+=alphabet[n>>>18]+alphabet[(n>>>12)&63]+(i+1<bytes.length?alphabet[(n>>>6)&63]:'=')+(i+2<bytes.length?alphabet[n&63]:'=');
+    }
+    chunks.push(part);
+  }
+  return chunks.join('');
 }

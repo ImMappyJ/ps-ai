@@ -31,3 +31,33 @@ test('invalid timing and unbounded identifier values are excluded from diagnosti
   const metrics=JSON.parse(files['runtime-trace.json']).events[0].metrics;
   assert.deepEqual(metrics,{discardedPreviews:3});
 });
+
+test('reading task binaries validates the name, size and any change before decoding',async()=>{
+  let reads=0,lookups=0,size=150_000_000;
+  const entry={getMetadata:async()=>({size}),read:async()=>{reads++;return new ArrayBuffer(3);}};
+  const store=new Storage({storage:{formats:{binary:'binary'},localFileSystem:{getDataFolder:async()=>({getEntry:async()=>{lookups++;return entry;}})}}});
+  for(const name of ['../a.png','settings.json','secret/path.png','prefix:tmp.png','legacy.PNG.'])await assert.rejects(store.readBinary(name));
+  assert.equal(lookups,0);
+  await assert.rejects(store.readBinary('legacy.png'),/大小|预算/);
+  size=45_000_001;
+  await assert.rejects(store.readBinary('aaaaaaaa-1111-4111-8111-111111111111-subject-mask.bin'),/大小|预算/);
+  assert.equal(reads,0);
+  size=4;await assert.rejects(store.readBinary('legacy.png'),/改变/);assert.equal(reads,1);
+  size=3;assert.equal((await store.readBinary('legacy.png')).length,3);
+});
+test('trace rewrites and export remove private fields from older caches and drop arbitrary event text',async()=>{
+  const at='2026-10-19T08:00:00.000Z';
+  const legacy={events:[
+    {at,stage:'capture.start',prompt:'private prompt',taskId:'token-exposed',metrics:{operationId:'sk-forged',documentId:7,secret:'private'}},
+    {at,stage:'operation.error.private',taskId:'secret'},
+    {at:'untrusted',stage:'capture.start'},null,{at,stage:'http://invalid.invalid/'}
+  ],secret:'private'};
+  const {store,files}=traceStorage(JSON.stringify(legacy));
+  const expected={at,stage:'capture.start',metrics:{documentId:7}};
+  const first=await store.traceReport();
+  assert.deepEqual(first.events,[expected]);
+  await store.trace('candidate.download', 'invalid key');await store.trace('unexpected secret');
+  assert.deepEqual(JSON.parse(files['runtime-trace.json']).events[0],expected);
+  assert.doesNotMatch(files['runtime-trace.json'],/private|secret|token|sk-forged|invalid key|invalid.invalid/);
+  assert.equal((await store.traceReport()).events.length,2);
+});

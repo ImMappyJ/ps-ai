@@ -138,6 +138,14 @@ States are `queued`, `running`, `ready`, `failed`, `cancelled` and `unknown`. On
 
 ## Persistence is part of the contract
 
+### How the plugin submits a job
+
+The [task plan](../../src/generation/task-plan.ts) separates the local Photoshop target, model-visible scope and image roles. Create and [submission preparation](../../src/app/generation-batch.ts) use the same plan. Freeze the form, source constraints and parameters, check model capabilities and memory budget, then encode and upload one input at a time. ComfyUI receives a workflow. The gateway receives a semantic request.
+
+The [job coordinator](../../src/generation/jobs.ts) persists the UUID, backend, original endpoint and `submitting` before the generation POST and checks the source again after the write. A local reservation or a confirmed stop before POST leaves a clearable `not-submitted` record. It cannot resume submission. The server may already hold uploaded inputs. For ambiguous outcomes, including 408, 409, 425, 499, 5xx or a lost response, query the original ID without resubmitting. Recovery and cancellation must use the original backend and endpoint. Download and preparation follow remote completion. Retain readable raw output if conversion fails.
+
+### Gateway jobs
+
 See job orchestration in [application/jobs.ts](../../server/application/jobs.ts), durable files in [persistence/job-store.ts](../../server/persistence/job-store.ts) and transport in [http/gateway.ts](../../server/http/gateway.ts). A rewrite in another language or database must preserve this ordering:
 
 1. Validate inputs and hash the normalized request together with `clientId`.
@@ -166,6 +174,8 @@ Errors expose only sanitized `code` and `message`. Never forward raw provider me
 Manual `PSAI_PROVIDER=bailian|gemini|openai` selects one provider per process. Concurrent instances need separate ports and data directories. Bailian uses remote tasks and short polling. Gemini/OpenAI Images run one synchronous call in a local worker, returning the local ID immediately. Disconnects do not stop it; a timeout or crash before raw output persistence can only retain unknown. Results download when the plugin queries the job. Platform records and URLs expire, so reconnect and download promptly. Background polling, cleanup, usage accounting, SDK retries and cross-account routing are not implemented.
 
 ## Image and service boundaries
+
+The [plugin transport](../../src/infrastructure/backends/http.ts) deadline includes headers and body. Limits are 16,000,000 bytes for metadata, 65,536 for parsing an error code and 128,000,000 per PNG. Check declared size, accumulated stream chunks or actual size after a non-streaming read. Accept both UXP ArrayBuffer and browser Uint8Array chunks. Reject redirects and final URL changes. The host may already have followed a redirect, so configure trusted direct services only. Diagnostics use public backend codes. Trace export filters stage names, task IDs and numeric metrics again.
 
 - Plugin inputs are sRGB8 PNG, capped at 10 MiB each. JSON requests: 64 KiB; Bailian JSON: 1 MiB; Gemini inline response: 16 MiB; OpenAI response: 32 MiB; output download: 32 MiB. Existing pixel budgets and strict PNG checks still apply.
 - Results must be genuine 8-bit PNG at the requested dimensions. Bailian requires exact dimensions. Gemini explicitly pads source/guide to a 1024 square, crops the same padding and resizes to the requested canvas. Large results can upscale 1K content; subject alignment remains unverified. OpenAI 2.5 plans aligned flexible canvases; 1.5 uses fixed canvases. Source/mask share transforms and inverse cropping. Version 2.5 ratios are limited to 1:3–3:1 and assets explicitly request transparency. Assets require transparent pixels and still need visual inspection.

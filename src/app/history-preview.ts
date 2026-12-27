@@ -17,7 +17,7 @@ export class HistoryPreview {
     const key=record?JSON.stringify([record.id,record.outputFile,record.template]):'';
     if(this.key===key){this.render();return;}
     this.invalidate();this.key=key;
-    if(!record?.outputFile){this.message=record?'此记录尚无本地候选；可按原 ID 恢复':'请选择历史记录';this.render();return;}
+    if(!record?.outputFile){this.message=record?.state==='not-submitted'?'本地准备已中断，未发起生成。可清除此记录。':record?'此记录尚无本地候选；可按原 ID 恢复':'请选择历史记录';this.render();return;}
     this.message='正在读取本地候选预览…';this.pending={record,key,token:this.token};this.render();void this.drain();
   }
   private render():void {

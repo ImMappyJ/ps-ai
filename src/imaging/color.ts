@@ -13,10 +13,11 @@ export function hasSourceProfile(doc:{colorProfileName?:string;colorProfileType?
 }
 const crcTable=Uint32Array.from({length:256},(_,i)=>{for(let k=0;k<8;k++)i=(i>>>1)^((i&1)?0xedb88320:0);return i>>>0;});
 function crc(bytes:Uint8Array,start:number,end:number):number {let n=0xffffffff;for(let i=start;i<end;i++)n=(n>>>8)^crcTable[(n^bytes[i])&255];return (n^0xffffffff)>>>0;}
+export const MAX_PNG_BYTES=128_000_000;
 export function validatePngColor(bytes:Uint8Array,allowUntagged=false):void {
   const invalid=()=>new ColorContractError('invalid-output','PNG 结构或校验错误，原始候选已保留，请检查后端输出');
   const unsupported=()=>new ColorContractError('invalid-output','PNG 色彩标记不兼容；仅接受 sRGB 8/16-bit，请在后端转换为 sRGB 后输出');
-  if(bytes.length>128_000_000)throw invalid();
+  if(bytes.length>MAX_PNG_BYTES)throw invalid();
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),seen=new Set<string>();
   let at=8,dataSeen=false,ended=false,tagged=false;
   while(at+12<=bytes.length){

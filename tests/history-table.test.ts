@@ -110,3 +110,30 @@ test('the history implementation retains long source text without runtime thumbn
     const css=await fs.readFile('plugin/style.css','utf8');assert.doesNotMatch(css,/\.history[^{}]*\{[^}]*display\s*:\s*grid/);assert.equal(rows(h)[0].querySelector('button')!.children.length,0);
   }finally{await h.close();}
 });
+
+test('local history search matches source, literal prompt and task ID without retaining hidden bulk selections',async()=>{
+  const history=Array.from({length:46},(_,index)=>record(index+1,index===45?'unknown':'ready',{
+    sourceName:index===45?'Studio 03.psd':undefined,userPrompt:index%2?'Deep Blue [v2]':'foreground',
+    graph:{'1':{class_type:'Internal',inputs:{text:'private-compiled-data'}}}
+  }));
+  const h=await panelHarness({history,panelWidth:300,settings:defaultSettings()});
+  const find=(value:string)=>{h.el('history-search').value=value;h.event('history-search','input');};
+  try{
+    await h.wait();h.click('nav-history');h.click('history-check-all');assert.match(h.el('history-selected-count').textContent,/46/);
+    find('BLUE [v2]');assert.equal(rows(h).length,20);assert.match(h.el('history-page').textContent,/23/);
+    assert.equal(h.el('clear-history').disabled,true);h.click('history-next');assert.equal(rows(h).length,3);
+    h.click('history-check-all');assert.match(h.el('history-selected-count').textContent,/23/);
+    h.click('clear-history');await h.wait();assert.equal(h.el('history-clear-confirmation').style.display,'block');
+    find('studio 03');assert.equal(rows(h).length,1);assert.equal(selected(h),id(46));
+    assert.equal(h.el('history-clear-confirmation').style.display,'none');assert.equal(h.el('clear-history').disabled,true);
+    find(id(5).slice(0,8));assert.equal(selected(h),id(5));assert.equal(rows(h).length,1);
+    find('文字生图');assert.equal(rows(h).length,20);
+    find('TEXT to IMAGE');assert.equal(rows(h).length,20);
+    find('private-compiled-data');assert.equal(rows(h).length,0);assert.equal(h.el('history-table').style.display,'none');assert.match(h.el('history-empty').textContent,/匹配/);
+    assert.equal(h.el('history-id').value,'');assert.equal(h.el('load-history').disabled,true);
+    h.click('history-search-clear');assert.equal(h.el('history-table').style.display,'flex');assert.equal(rows(h).length,20);assert.equal(h.el('history-search').value,'');
+    find('foreground');h.click('open-pending');await h.wait();
+    assert.equal(h.historySelectedId(),id(46));assert.equal(h.el('history-search').value,'');
+    assert.equal(h.records().length,46);noJobIO(h);
+  }finally{await h.close();}
+});

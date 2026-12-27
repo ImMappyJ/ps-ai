@@ -25,7 +25,12 @@ test('an IPv6 localhost impostor cannot forward a real IPv4 handshake to obtain 
       const u=new URL(url);assert.ok(['localhost','127.0.0.1'].includes(u.hostname));
       // Isolate the test on ephemeral ports; localhost selecting ::1 is a normal dual-stack resolution.
       const base=u.hostname==='localhost'?`http://[::1]:${port}`:`http://127.0.0.1:${port}`;
-      return fetch(base+u.pathname,init);
+      const response=await fetch(base+u.pathname,init);
+      // Check the physical endpoint, then expose the original logical address
+      // to the client. The fixture rewrites the port without an HTTP redirect.
+      assert.equal(response.url,base+u.pathname);
+      assert.equal(response.redirected,false);
+      return Object.defineProperty(response,'url',{value:url});
     }) as typeof fetch;
     const client=await new RelayController(uxp,transport).connect('openai','gpt-image-1.5');assert.equal(client.capabilities?.configured,true);
     assert.deepEqual(leaked,[],'The public handshake can be relayed from ::1 to the genuine 127.0.0.1 listener');

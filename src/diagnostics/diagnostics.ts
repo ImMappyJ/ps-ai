@@ -44,6 +44,9 @@ const guidance:Record<DiagnosticCode,[string,string]>={
   'unknown':['操作未完成','查看技术详情核对原因；保留任务 ID 和候选后再操作。']
 };
 /** Bounded, content-free diagnostics can leave the plugin through Copy / Export. */
+export function isDiagnosticCode(code:string):code is DiagnosticCode{
+  return Object.prototype.hasOwnProperty.call(guidance,code);
+}
 export function redactDiagnostic(value:string):string {
   return value.slice(0,12000)
     .replace(/data:[^\s,]*;base64,[a-z0-9+/=]+/gi,'[image data omitted]')

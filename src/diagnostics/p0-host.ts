@@ -1,6 +1,13 @@
 import {PhotoshopAdapter} from '../infrastructure/photoshop/photoshop';import {Raster,expandPixels,encodePng,decodePng} from '../imaging/image';
 
+import {verifyLayerSelection} from './probes/layer-selection';
+
 export async function runHostProbe(ps:any,adapter:PhotoshopAdapter,trace:string[]=[]):Promise<Record<string,unknown>> {
+  const layerSelections=[];
+  for(const depth of [8,16] as const){
+    trace.push('layer-selection-'+depth);
+    layerSelections.push(await verifyLayerSelection(ps,adapter,depth));
+  }
   trace.push('png-round-trip');
   const width=128,height=96,rgba=new Uint8Array(width*height*4);
   for(let y=0;y<height;y++)for(let x=0;x<width;x++)rgba.set([40+x,60+y,100,255],(y*width+x)*4);
@@ -84,7 +91,7 @@ export async function runHostProbe(ps:any,adapter:PhotoshopAdapter,trace:string[
       const restoredCase=await read();if(doc.layers.length!==priorLayers||restoredCase.rgba.some((v,i)=>v!==prior.rgba[i]))throw new Error('几何回填撤销失败：'+region.name);
       geometry.push({name:region.name,changedPixels:inside,outsideDifference:outside,undoRestored:true});
     }
-    return {passed:true,host:ps.app.version??'27.0',date:new Date().toISOString(),pngRoundTrip:true,documentId,protectedDifference,originalLayerDifference,maskDifference,editedPixels,undoRestored:true,crossDocumentProtected:true,rollbackRestored:true,geometry,trace};
+    return {passed:true,host:ps.app.version??'27.0',date:new Date().toISOString(),pngRoundTrip:true,layerSelections,documentId,protectedDifference,originalLayerDifference,maskDifference,editedPixels,undoRestored:true,crossDocumentProtected:true,rollbackRestored:true,geometry,trace};
   } finally {
     await ps.core.executeAsModal(async()=>{
       for(const id of [otherId,documentId]){const target=Array.from(ps.app.documents as any[]).find((d:any)=>d.id===id);if(target)await target.closeWithoutSaving();}

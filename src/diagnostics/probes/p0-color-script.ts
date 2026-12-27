@@ -64,11 +64,14 @@ export async function main():Promise<void>{
         const targetReference=await create(srgb,depth,depth===16?Uint16Array.from(identity.rgba,v=>v*257):identity.rgba);
         await modal(async()=>targetReference.convertProfile(profile,ps.constants.Intent.RELATIVECOLORIMETRIC,true,false));
         row.independentTargetProfile=targetReference.colorProfileName;
-        if(row.independentTargetProfile!==profile)throw new Error('Independent conversion did not use the requested destination profile; install the test ICC before rerunning');
-        const expected=await read(targetReference);await modal(async()=>{ps.app.activeDocument=reference;});
+        // Photoshop can open an embedded profile even when convertProfile
+        // cannot look it up by name. Keep the independent color gate strict,
+        // but still exercise selection, alpha, layer integrity and Undo.
+        const expected=row.independentTargetProfile===profile?await read(targetReference):undefined;
+        await modal(async()=>{ps.app.activeDocument=reference;});
         trace.push(`${profile}/${depth}: apply to frozen source with foreign active document`);
         const applied=await adapter.apply(captured.snapshot,identity,'PS-AI color identity',captured.image),after=await read(doc),sourceAfter=await read(doc,base),layer=await read(doc,applied);
-        row.nativeAlphaValues=Array.from(new Set(Array.from(before).filter((_,i)=>i%4===3)));row.nativeCenter={before:Array.from(before.slice(6000,6004)),expected:Array.from(expected.slice(6000,6004)),applied:Array.from(layer.slice(6000,6004))};
+        row.nativeAlphaValues=Array.from(new Set(Array.from(before).filter((_,i)=>i%4===3)));row.nativeCenter={before:Array.from(before.slice(6000,6004)),expected:expected?Array.from(expected.slice(6000,6004)):null,applied:Array.from(layer.slice(6000,6004))};
         row.sourceLayerDifference=difference(sourceBefore,sourceAfter);row.sourceProfilePreserved=doc.colorProfileName===profile;row.sourceDepthPreserved=doc.bitsPerChannel===(depth===16?ps.constants.BitsPerChannelType.SIXTEEN:ps.constants.BitsPerChannelType.EIGHT);
         let outside=0,alpha=0,convertedMax=0,gamutLossMax=0,opaqueSamples=0;
         for(let i=0;i<width*height;i++){
@@ -76,14 +79,17 @@ export async function main():Promise<void>{
           if(before[i*4+3]!==after[i*4+3])alpha++;
           // PS PNG16 import reads full alpha as 65533 on this host. Include these
           // near-opaque samples; alpha itself is still compared exactly above.
-          if(captured.snapshot.mask[i]===255&&before[i*4+3]>=max-(depth===16?2:0)){opaqueSamples++;for(let c=0;c<3;c++){convertedMax=Math.max(convertedMax,Math.abs(layer[i*4+c]-expected[i*4+c]));gamutLossMax=Math.max(gamutLossMax,Math.abs(before[i*4+c]-expected[i*4+c]));}}
+          if(expected&&captured.snapshot.mask[i]===255&&before[i*4+3]>=max-(depth===16?2:0)){opaqueSamples++;for(let c=0;c<3;c++){convertedMax=Math.max(convertedMax,Math.abs(layer[i*4+c]-expected[i*4+c]));gamutLossMax=Math.max(gamutLossMax,Math.abs(before[i*4+c]-expected[i*4+c]));}}
         }
-        row.maskZeroNativeDifference=outside;row.compositeAlphaNativeDifference=alpha;row.applyVsIndependentNativeMax=convertedMax;row.expectedGamutQuantizationNativeMax=gamutLossMax;row.opaqueComparisonSamples=opaqueSamples;
+        row.maskZeroNativeDifference=outside;row.compositeAlphaNativeDifference=alpha;row.applyVsIndependentNativeMax=expected?convertedMax:null;row.expectedGamutQuantizationNativeMax=expected?gamutLossMax:null;row.opaqueComparisonSamples=opaqueSamples;
         // Native 16-bit reference permits at most one sRGB8 quantization step.
         row.nativeTolerance=depth===16?257:1;
-        if(row.sourceLayerDifference.count||outside||alpha||convertedMax>row.nativeTolerance||!row.sourceProfilePreserved||!row.sourceDepthPreserved||!opaqueSamples)throw new Error(`Native identity contract failed: ${JSON.stringify(row)}`);
+        if(row.sourceLayerDifference.count||outside||alpha||!row.sourceProfilePreserved||!row.sourceDepthPreserved||row.pngIdentity.count)throw new Error(`Native identity contract failed: ${JSON.stringify(row)}`);
         await modal(async()=>{ps.app.activeDocument=doc;const r=await ps.action.batchPlay([{_obj:'select',_target:[{_ref:'historyState',_enum:'ordinal',_value:'previous'}]}],{});if(r[0]?._obj==='error')throw new Error(r[0].message);});
         row.oneUndoDifference=difference(before,await read(doc));if(row.oneUndoDifference.count||doc.layers.length!==count)throw new Error('One undo did not restore source');
+        row.nativeIntegrityPassed=true;
+        if(!expected)throw new Error('Independent conversion did not use the requested destination profile. The color check remains unverified.');
+        if(!opaqueSamples||convertedMax>row.nativeTolerance)throw new Error('Independent native color comparison failed');
         row.passed=true;
       }catch(error){row.error=error instanceof Error?error.message:String(error);row.stack=error instanceof Error?error.stack:undefined;}
     }
