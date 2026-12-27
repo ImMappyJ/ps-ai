@@ -1,15 +1,9 @@
 import type {JobRecord} from '../../generation/jobs';
-export interface TraceMetrics {
-  operationId?:string;snapshotId?:string;documentId?:number;
-  width?:number;height?:number;analysisWidth?:number;analysisHeight?:number;depth?:number;
-  durationMs?:number;modalMs?:number;estimatedBytes?:number;discardedPreviews?:number;listeners?:number;
-}
-function traceMetrics(metrics:TraceMetrics):TraceMetrics {
-  const clean:Record<string,number|string>={};
-  for(const key of ['operationId','snapshotId'] as const){const value=metrics[key];if(typeof value==='string'&&/^[a-zA-Z0-9._:-]{1,128}$/.test(value))clean[key]=value;}
-  for(const key of ['documentId','width','height','analysisWidth','analysisHeight','depth','durationMs','modalMs','estimatedBytes','discardedPreviews','listeners'] as const){const value=metrics[key];if(typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=Number.MAX_SAFE_INTEGER)clean[key]=value;}
-  return clean;
-}
+import {IMAGE_BUDGETS} from '../../imaging/budget';
+import {MAX_PNG_BYTES} from '../../imaging/color';
+import {traceEvent,traceEvents,type TraceEvent,type TraceMetrics} from './trace';
+export type {TraceMetrics} from './trace';
+
 export interface HistoryCleanupStatus {
   removedIds:string[];
   pendingFiles:number;
@@ -37,8 +31,35 @@ const cleared=(journal:CleanupJournal,record:JobRecord)=>journal.removedIds.incl
 export class Storage {
   private chain:Promise<void>=Promise.resolve();
   private traceChain:Promise<void>=Promise.resolve();
+  private recentEvents?:TraceEvent[];
   constructor(private uxp:any){}
   async root():Promise<any>{return this.uxp.storage.localFileSystem.getDataFolder();}
+  /** Reserve one new UUID before writing any private sidecars. An interrupted
+   * local preparation stays visible for cleanup and cannot imply a remote POST. */
+  stageInputs(record:JobRecord,files:ReadonlyArray<{name:string;bytes:()=>Uint8Array}>):Promise<void>{
+    return this.queued(async()=>{
+      const {id}=record;
+      if(!UUID.test(id)||record.state!=='created')throw new Error('Invalid local submission');
+      const owned=taskFiles(id);
+      if(new Set(files.map(file=>file.name)).size!==files.length||
+         files.some(({name})=>!owned.includes(name)||name.endsWith('-output.png')))throw new Error('Invalid local input files');
+      const journal=await this.readCleanup();
+      this.assertWritable(journal,id);
+      const records=(await this.readHistory()).filter(item=>!cleared(journal,item));
+      const claimed=this.sharedFiles(records);
+      if(records.some(item=>identity(item.id)===identity(id))||journal.removedIds.some(value=>identity(value)===identity(id))||
+         owned.some(name=>claimed.has(name)))throw new Error('Task ID is already reserved');
+      const root=await this.root();
+      const entries=await root.getEntries();
+      if(entries.some((entry:any)=>owned.includes(String(entry.name).toLowerCase())))throw new Error('Task files already exist');
+      await this.json('history.json',[{...record,state:'not-submitted'},...records]);
+      for(const file of files){
+        const bytes=file.bytes();
+        const entry=await root.createFile(file.name,{overwrite:false});
+        await entry.write(new Uint8Array(bytes).buffer,{format:this.uxp.storage.formats.binary});
+      }
+    });
+  }
   async binary(name:string,bytes:Uint8Array):Promise<void> {
     const write=async()=>{const root=await this.root(),file=await root.createFile(name,{overwrite:true});await file.write(new Uint8Array(bytes).buffer,{format:this.uxp.storage.formats.binary});};
     const task=TASK_FILE.exec(name);
@@ -54,12 +75,22 @@ export class Storage {
     });
   }
   async readBinary(name:string):Promise<Uint8Array>{
-    const root=await this.root(),entry=await root.getEntry(name),native=TASK_FILE.test(name)&&/-lighting-(?:source|profile)\.bin$/i.test(name);
-    const maximum=/-lighting-profile\.bin$/i.test(name)?4*1024*1024:1_048_576*8;
-    const size=native?(await entry.getMetadata()).size:undefined;
-    if(native&&(!Number.isSafeInteger(size)||size<1||size>maximum))throw new Error('原 ICC 缓存文件大小无效或超过预算');
+    const task=typeof name==='string'&&TASK_FILE.test(name);
+    if(!task&&(typeof name!=='string'||name.length>255||!name.trim()||name!==name.trim()||name.startsWith('.')||
+       name.includes('..')||/[\\\/:*?"<>|\u0000-\u001f]/.test(name)||!/[.]png$/i.test(name)))
+      throw new Error('历史本地文件名不安全，无法读取候选');
+    const native=task&&/-lighting-(?:source|profile)\.bin$/i.test(name);
+    const maximum=native?(/-profile\.bin$/i.test(name)?4*1024*1024:IMAGE_BUDGETS.analysisPixels*8):
+      /[.]png$/i.test(name)?MAX_PNG_BYTES:IMAGE_BUDGETS.documentPixels;
+    const entry=await (await this.root()).getEntry(name);
+    const metadata=typeof entry.getMetadata==='function';
+    const size=metadata?(await entry.getMetadata()).size:undefined;
+    const invalid=()=>new Error(native?'原 ICC 缓存文件大小无效或超过预算':'历史图像或蒙版文件大小无效或超过预算');
+    if((native||metadata)&&(!Number.isSafeInteger(size)||size<1||size>maximum))throw invalid();
     const bytes=new Uint8Array(await entry.read({format:this.uxp.storage.formats.binary}));
-    if(native&&bytes.length!==size)throw new Error('原 ICC 缓存文件在读取时改变');return bytes;
+    if(metadata&&bytes.length!==size)throw new Error(native?'原 ICC 缓存文件在读取时改变':'历史图像或蒙版文件在读取时改变');
+    if(!bytes.length||bytes.length>maximum)throw invalid();
+    return bytes;
   }
   async json(name:string,data:unknown):Promise<void> {
     const root=await this.root();const temp=await root.createFile(name+'.tmp',{overwrite:true});
@@ -162,11 +193,19 @@ export class Storage {
     try{await this.json(CLEANUP,completed);}catch{metadataPending=true;}
     return {removedIds:[...journal.removedIds],pendingFiles,retainedSharedFiles,skippedUnsafeFiles:journal.skippedUnsafeFiles,metadataPending};
   }
+  async traceReport(){
+    await this.traceChain.catch(()=>{});
+    return {schemaVersion:1,events:traceEvents(await this.readJson('runtime-trace.json',null))};
+  }
   trace(stage:string,taskId?:string,metrics?:TraceMetrics):Promise<void> {
-    const event={at:new Date().toISOString(),stage,taskId,...(metrics?{metrics:traceMetrics(metrics)}:{})};
+    const event=traceEvent({at:new Date().toISOString(),stage,taskId,metrics});
+    if(!event)return Promise.resolve();
     const operation=this.traceChain.catch(()=>{}).then(async()=>{
-      const log=await this.readJson<{events:unknown[]}|null>('runtime-trace.json',{events:[]}).catch(()=>null);
-      await this.json('runtime-trace.json',{schemaVersion:1,events:[...(Array.isArray(log?.events)?log.events:[]),event].slice(-80)});
+      // Only the first event needs a directory lookup and a read. Keep writes
+      // ordered and durable while avoiding a scan for every Photoshop checkpoint.
+      this.recentEvents??=traceEvents(await this.readJson('runtime-trace.json',null).catch(()=>null));
+      this.recentEvents=[...this.recentEvents.slice(-79),event];
+      await this.json('runtime-trace.json',{schemaVersion:1,events:this.recentEvents});
     });
     this.traceChain=operation;
     // Diagnostics must not block editing when their own storage is unavailable.

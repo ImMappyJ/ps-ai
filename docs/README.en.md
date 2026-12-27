@@ -2,17 +2,17 @@
 <h1 align="center">PS-AI</h1>
 <p align="center"><a href="../README.md">简体中文</a> · <strong>English</strong></p>
 
-**Select what to change. Bring the AI result back as Photoshop layers.**
+**Select a region in Photoshop, compare AI edits and keep the result on a separate layer.**
 
-Change a material, remove distractions, replace backgrounds or clothing, and arrange new lighting. Compare candidates before applying to a new layer with an editable mask. Original layers remain intact; one Undo reverses one application.
+Use local ComfyUI or a supported image service to change materials, remove distractions, replace backgrounds or adjust lighting. Choose which result to apply. A standard edit keeps the original layers and adds an editable mask. One Undo reverses that application.
 
 [Download 0.7.0 stable](https://github.com/ImMappyJ/ps-ai/releases/tag/v0.7.0) · [Illustrated guide](usage/USER_GUIDE.en.md) · [Configure ComfyUI from zero](setup/COMFYUI.en.md#beginner) · [Connect cloud services](setup/PLATFORMS.en.md)
 
 <p align="center"><a href="../assets/guide/070-overview.png"><img src="../assets/guide/070-overview.png" width="960" alt="0.7.0 source-UI illustration; Chinese interface; not a native Photoshop capture"></a></p>
 
-The overview shows the three 0.7.0 workspaces, 12 presets and the designated `3F3F3F.webp` reference. The panel is rendered from current source: a UI illustration, not a Photoshop recording or a new preset-quality test. Follow the [clothing-color and sunset-sky walkthroughs](usage/USER_GUIDE.en.md#preset-walkthrough).
+The overview shows the three 0.7.0 workspaces, 12 presets and the designated `3F3F3F.webp` reference. It illustrates the 0.7.0 UI. Actual results depend on the input and model. Follow the [clothing-color and sunset-sky walkthroughs](usage/USER_GUIDE.en.md#preset-walkthrough).
 
-> **Version note:** This page covers **0.7.0 stable**: eight modes in three workspaces and 12 Portrait/Landscape prompt presets, plus post-0.6.1 historical-selection recovery, edge blending, reference import, multilayer preview and original-ICC lighting-group fixes. Compatible GGUF/Safetensors routes and existing safety checks remain. The new layout/presets have offline coverage; installed panels and photographic quality remain unverified. Earlier native API records retain their dates and scope. Check Settings for the version/build identity; historical screenshots do not establish acceptance of this release.
+> **Check the build identity in Settings.** The download and illustration above cover **0.7.0 stable**. Current source includes unreleased changes. Development builds with a content fingerprint show the destination and inputs before generation, can load layer transparency as a selection, offer split comparison for standard edits and search local history by source or prompt. Historical images and test notes retain their original scope.
 
 First choose an existing or new environment, select the GGUF or native Safetensors route supported by your build, and reuse matching components for the three roles. Follow [Configure ComfyUI from zero](setup/COMFYUI.en.md#beginner). One native INT8 combination has completed real inference and PNG checks. Its real outputs also passed bounded Photoshop API checks on small RGB8/16 fixtures and one large source. Installed panels, photographic application and other combinations require separate acceptance; see the [tested scope](setup/COMFYUI.en.md#native-tested).
 
@@ -22,7 +22,7 @@ First choose an existing or new environment, select the GGUF or native Safetenso
 2. **Select and describe.** Open a copy, choose a mode, select a range and use **Preview selection**. Orange is editable, blue is protected, gray is context. For backgrounds, select the subject to keep without inverting.
 3. **Compare and apply.** Generate 1–4 candidates, inspect structure, edges and color, then apply as a new layer or save a PNG. Keep the source unchanged during generation. Recover the original task from History after a disconnection.
 
-Create follows **Choose a task → Source and range → Generate and output**; expand protection, references and extra settings as needed. All modes are in the [user guide](usage/USER_GUIDE.en.md).
+**Development build.** Choose an editing mode, candidate count and resolution directly in Create. On narrow panels, open **More settings** for destination and output depth. Wider panels show them on the right. Use **Details** beside Generate to check the recipient and what each candidate sends. Protection limits what is written back. The model may still see protected areas. See [editing and comparison](usage/USER_GUIDE.en.md#current-ui).
 
 ## Requirements
 
@@ -78,17 +78,18 @@ Quit Photoshop and back up settings and required PNGs before updating. Replace o
 
 ## Build from source
 
-Use Node.js 24 and PowerShell 7, with `pwsh` on PATH:
+Use Node.js 24. CI pins 24.21.0. The full regression suite also needs PowerShell 7 with `pwsh` on PATH.
 
 ```powershell
 git clone https://github.com/ImMappyJ/ps-ai.git
 cd ps-ai
 npm ci
-npm test
-npm run build
+npm run check
 ```
 
-Enable developer mode in Photoshop **Preferences → Plugins**, restart, then load `dist/plugin/manifest.json` with [UXP Developer Tool](https://developer.adobe.com/photoshop/uxp/2022/guides/devtool/). `npm run package` runs tests, type checking and builds, then produces release archives and SHA256 files. Published tags identify fixed source revisions; branch documentation may be newer.
+`npm run check` runs critical tests, checks types and builds the plugin. Run `npm test` separately for the full regression suite.
+
+Enable developer mode in Photoshop **Preferences → Plugins**, restart, then load `dist/plugin/manifest.json` with [UXP Developer Tool](https://developer.adobe.com/photoshop/uxp/2022/guides/devtool/). To prepare a distribution, `npm run package` runs the fast checks, creates three archives and their SHA-256 files, and verifies them offline. Use an empty `release/` or set `PSAI_RELEASE_DIR` to a fresh directory. See [Build and release](development/RELEASING.en.md).
 
 ## Feedback and license
 

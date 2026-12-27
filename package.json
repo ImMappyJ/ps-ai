@@ -3,16 +3,20 @@
   "version": "0.7.0",
   "private": true,
   "type": "module",
-  "description": "PS-AI — Photoshop local Qwen-Image 2.1 editing panel",
+  "description": "Selection-guided Photoshop editing with local ComfyUI and supported image providers",
   "scripts": {
     "test": "node --import tsx --test --test-concurrency=1 --test-timeout=15000 tests/*.test.ts",
+    "test:critical": "node --import tsx --test --test-isolation=none --test-timeout=15000 tests/editor-critical.test.ts tests/workflow.test.ts tests/png-color.test.ts tests/photoshop-source-recheck.test.ts tests/submission-boundary.test.ts tests/application-jobs.test.ts",
+    "check": "npm run test:critical && npm run build",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && node scripts/build.mjs",
     "p0": "node --import tsx scripts/p0-live.ts",
     "gateway": "node --import tsx server/main.ts",
     "brand:export": "node scripts/export-brand.mjs",
     "brand:check": "node scripts/export-brand.mjs --check",
-    "package": "npm run test && npm run build && node scripts/package.mjs"
+    "benchmark:imaging": "node --import tsx scripts/benchmark-imaging.ts",
+    "verify:package": "node scripts/verify-package.mjs",
+    "package": "npm run check && node scripts/package.mjs && node scripts/verify-package.mjs"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",

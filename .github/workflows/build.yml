@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# A newer push supersedes older checks on the same ref. Keep each requested
+# package batch independent, including when a PR is updated during the build.
+concurrency:
+  group: ps-ai-build-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 jobs:
   build:
     runs-on: windows-latest
@@ -22,7 +28,12 @@ jobs:
           node-version: '24.21.0'
           cache: npm
       - run: npm ci
-      - run: npm run package
+      - name: Check critical paths and build the plugin
+        if: github.event_name != 'workflow_dispatch'
+        run: npm run check
+      - name: Check, build and verify all three packages
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:

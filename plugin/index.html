@@ -1,38 +1,127 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body>
+<html lang="zh-CN"><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body>
 <div id="panel-shell">
 <header class="panel-header"><div class="brand"><img class="brand-symbol" src="icons/brand.png" width="28" height="28" alt=""><img class="brand-wordmark" src="icons/wordmark.png" width="66" height="14" alt="PS-AI"><span data-i18n="实验版" class="badge">实验版</span></div><div class="connection"><span data-i18n="未连接" id="connection">未连接</span><button data-i18n="连接" id="connect">连接</button></div></header>
-<div class="panel-nav" role="tablist"><button id="nav-create" data-panel-nav="create" data-i18n="创作" role="tab" aria-controls="view-create" aria-selected="true" class="active">创作</button><button id="nav-results" data-panel-nav="results" data-i18n="结果" role="tab" aria-controls="view-results" aria-selected="false">结果</button><button id="nav-history" data-panel-nav="history" data-i18n="历史" role="tab" aria-controls="view-history" aria-selected="false">历史</button><button id="nav-settings" data-panel-nav="settings" data-i18n="设置" role="tab" aria-controls="view-settings" aria-selected="false">设置</button></div>
+<div id="main-tabs" class="panel-nav" role="tablist"><button id="nav-create" data-panel-nav="create" data-i18n="创作" role="tab" aria-controls="view-create" aria-selected="true" class="active">创作</button><button id="nav-results" data-panel-nav="results" data-i18n="结果" role="tab" aria-controls="view-results" aria-selected="false">结果</button><button id="nav-history" data-panel-nav="history" data-i18n="历史" role="tab" aria-controls="view-history" aria-selected="false">历史</button><button id="nav-settings" data-panel-nav="settings" data-i18n="设置" role="tab" aria-controls="view-settings" aria-selected="false">设置</button></div>
 <main id="panel-content">
 <div id="view-create" class="panel-page" data-panel-page="create" role="tabpanel" aria-labelledby="nav-create">
-<div id="workflow-guide" class="workflow-guide" role="status"><div class="workflow-copy"><span class="eyebrow" data-i18n="下一步">下一步</span><h3 id="workflow-title"></h3><p id="workflow-help" class="hint"></p></div><button id="workflow-next"></button></div>
-<h3 class="step-heading" data-i18n="1 · 选择任务">1 · 选择任务</h3>
-<div class="row tabs workspace-tabs"><button data-i18n="照片修图" id="tab-local" class="active">照片修图</button><button id="tab-cosplay" data-i18n="光影与素材">光影与素材</button><button data-i18n="生图" id="tab-t2i">生图</button></div>
-<label><span data-i18n="任务模式">任务模式</span><select id="mode"></select></label>
-<section id="photo-presets" class="form-section"><div class="row fields"><label><span data-i18n="场景预设（可选）">场景预设（可选）</span><select id="preset-category"><option value="portrait" selected data-i18n="人像">人像</option><option value="landscape" data-i18n="风光">风光</option></select></label><label><span data-i18n="选择预设">选择预设</span><select id="photo-preset"></select></label></div><p id="photo-preset-preview" class="hint" style="display:none"></p><button id="apply-photo-preset" data-i18n="使用预设" disabled>使用预设</button><p class="hint" data-i18n="先预览，再使用：切换任务并替换描述，不会自动生成。请按说明准备选区，生成后检查效果。">先预览，再使用：切换任务并替换描述，不会自动生成。请按说明准备选区，生成后检查效果。</p></section>
-<p id="mode-help" class="hint" style="display:none"></p>
-<div id="asset-input-group" style="display:none">
-<label><span data-i18n="素材类型">素材类型</span><select id="asset-preset"><option value="objects" selected data-i18n="物体与粒子">物体与粒子</option><option value="atmosphere" data-i18n="光效与氛围">光效与氛围</option></select></label>
-<label><span data-i18n="素材输入">素材输入</span><select id="asset-input"><option value="subject-v1" selected data-i18n="参考主体 · 独立放置">参考主体 · 独立放置</option><option value="selection-v1" data-i18n="参考当前图片与选区">参考当前图片与选区</option><option value="text" data-i18n="仅文字生成独立素材">仅文字生成独立素材</option></select></label>
-<div id="asset-placement-controls"><label><span data-i18n="素材活动范围">素材活动范围</span><select id="asset-scope"><option value="context" selected data-i18n="主体周围的矩形区域">主体周围的矩形区域</option><option value="document" data-i18n="整张画布">整张画布</option></select></label><label id="asset-margin-field"><span data-i18n="向主体周围扩展（%）">向主体周围扩展（%）</span><input id="asset-margin" type="number" value="50" min="0" max="100"></label><label><span data-i18n="与主体的关系">与主体的关系</span><select id="asset-occlusion"><option value="front" selected data-i18n="前景叠加 · 允许遮住主体">前景叠加 · 允许遮住主体</option><option value="behind" data-i18n="主体遮挡 · 素材只在主体外显示">主体遮挡 · 素材只在主体外显示</option></select></label></div>
-<p id="asset-input-help" class="hint"></p></div>
-<div id="relight-entry" style="display:none"><label><span data-i18n="布光范围">布光范围</span><select id="relight-scope"><option value="selection" selected data-i18n="当前选区">当前选区</option><option value="document" data-i18n="整张图像">整张图像</option></select></label><button id="open-relight" class="primary" data-i18n="打开布光工作台">打开布光工作台</button><p class="hint" data-i18n="先选择布光范围，再打开工作台。选区或整张图像减去保护区决定回填范围；更改范围后请重新读取原图。">先选择布光范围，再打开工作台。选区或整张图像减去保护区决定回填范围；更改范围后请重新读取原图。</p><button id="relight-reuse-history" style="display:none" data-i18n="将历史布光复用到当前原图">将历史布光复用到当前原图</button></div>
-<label id="prompt-group" class="prompt-section"><span id="prompt-label" data-i18n="描述修改或生成内容">描述修改或生成内容</span><sp-textarea id="prompt" placeholder="描述选区中要修改的内容，及需要保留的细节"></sp-textarea><span class="hint prompt-hint" data-i18n="描述要改变的内容，以及必须保留的细节。">描述要改变的内容，以及必须保留的细节。</span></label>
-<section id="selection-tools" class="form-section"><h3 data-i18n="来源与范围">来源与范围</h3><div class="row" id="capture-actions"><button data-i18n="预览选区" id="capture">预览选区</button><button id="toggle-protection" class="disclosure" style="display:none" aria-expanded="false" data-i18n="保护区 ▸">保护区 ▸</button></div><div id="protection-body" class="row"><button data-i18n="设为保护区" id="protect">设为保护区</button><button data-i18n="清除保护" id="clear-protection">清除保护</button></div>
-<button id="restore-selection" data-i18n="恢复上次选区并重新读取" disabled>恢复上次选区并重新读取</button><p id="selection-instruction" class="hint"></p><p data-i18n="先圈选编辑范围。保护区可保留人物与重要细节。" id="source-info" class="hint">先圈选编辑范围。保护区可保留人物与重要细节。</p><p id="source-color-warning" class="hint color-warning" role="alert" style="display:none"></p><div id="selection-previews" class="previews"><img id="source-preview"><img id="subject-preview" style="display:none"><img id="mask-preview"></div><p id="range-legend" class="hint" data-i18n="橙色：实际编辑 · 蓝色：手动保护 · 灰色：只提供上下文。回填使用真实灰度蒙版。">橙色：实际编辑 · 蓝色：手动保护 · 灰色：只提供上下文。回填使用真实灰度蒙版。</p></section>
-<div id="edge-blend-controls"><sp-checkbox id="edge-blend-auto" checked data-i18n="自动设置边缘融合宽度">自动设置边缘融合宽度</sp-checkbox><label><span data-i18n="边缘融合（原图像素）">边缘融合（原图像素）</span><input id="edge-blend" type="number" value="128" min="0" max="1024" step="1"></label><p class="hint" data-i18n="用于局部修图、服装修复和角色参考。自动为选区短边的 15%（8–512 像素）；手动可设 0–1024，0 关闭。向外渐变，保护区不变。">用于局部修图、服装修复和角色参考。自动为选区短边的 15%（8–512 像素）；手动可设 0–1024，0 关闭。向外渐变，保护区不变。</p></div>
-<section id="blend-create-controls" class="form-section" style="display:none"><label><span data-i18n="融合方式">融合方式</span><select id="blend-output-kind"><option value="lighting-layers" selected data-i18n="保留细节 · 只应用光影">保留细节 · 只应用光影</option><option value="full-result" data-i18n="AI 重绘主体">AI 重绘主体</option></select></label><p class="hint" data-i18n="从环境光参考提取明暗与冷暖，在原图上应用。参考变化较弱时不会额外增强光照。">从环境光参考提取明暗与冷暖，在原图上应用。参考变化较弱时不会额外增强光照。</p></section>
-<section class="fold"><button data-i18n="参考图（可选）▸" id="toggle-reference" class="disclosure" aria-expanded="false">参考图（可选）▸</button><div id="reference-body"><label class="check"><input type="checkbox" id="reference-assume-srgb"><span data-i18n="本次参考图无配置时按 sRGB 近似读取">本次参考图无配置时按 sRGB 近似读取</span></label><p class="hint" data-i18n="仅用于临时副本，原文件不变；可能出现色差，每次选择图片后自动取消勾选。">仅用于临时副本，原文件不变；可能出现色差，每次选择图片后自动取消勾选。</p><div class="row"><button data-i18n="选择图片" id="reference">选择图片</button><button data-i18n="清除参考" id="clear-reference">清除参考</button></div><label><span data-i18n="参考用途">参考用途</span><select id="usage"><option data-i18n="服装" value="服装">服装</option><option data-i18n="道具" value="道具">道具</option><option data-i18n="材质" value="材质">材质</option><option data-i18n="场景" value="场景">场景</option></select></label><p data-i18n="一张 PNG / JPEG / WebP，读取为 sRGB 8-bit；默认要求可识别的色彩配置。" id="reference-info" class="hint">一张 PNG / JPEG / WebP，读取为 sRGB 8-bit；默认要求可识别的色彩配置。</p><p id="reference-color-warning" class="hint" style="display:none" role="status"></p></div></section>
-<section id="generation-section" class="form-section"><h3 id="generation-title" data-i18n="生成与输出">生成与输出</h3><p id="generation-summary" class="hint"></p><button id="toggle-generation" class="disclosure" aria-expanded="false" data-i18n="生成设置 ▸">生成设置 ▸</button><div id="generation-body"><label><span data-i18n="应用位置">应用位置</span><select id="destination"><option data-i18n="原选区新图层" value="selection">原选区新图层</option><option data-i18n="新文档（生图／素材）" value="document">新文档（生图／素材）</option></select></label>
-<div class="row fields"><label><span data-i18n="候选数量">候选数量</span><input id="count" type="number" value="1" min="1" max="4"></label><label><span data-i18n="分辨率">分辨率</span><select id="resolution"><option value="768">768</option><option value="992" selected>992</option><option value="1024">1024</option></select></label></div>
-<section class="fold"><button data-i18n="进阶参数 ▸" id="toggle-advanced" class="disclosure" aria-expanded="false">进阶参数 ▸</button><div id="advanced-body"><div class="row fields"><label><span data-i18n="步数">步数</span><input id="steps" type="number" value="25" min="1" max="100"></label><label><span data-i18n="种子">种子</span><input id="seed" type="number" value="42" min="0"></label></div><sp-checkbox id="lock-seed" data-i18n="锁定种子">锁定种子</sp-checkbox><label id="margin-field"><span data-i18n="上下文边距（%）">上下文边距（%）</span><input id="margin" type="number" value="15" min="0" max="100"></label><sp-checkbox id="guide" data-i18n="范围辅助图（视觉参考）" checked>范围辅助图（视觉参考）</sp-checkbox><sp-checkbox id="preserve-alpha" data-i18n="编辑保留原透明轮廓" checked>编辑保留原透明轮廓</sp-checkbox><sp-checkbox id="align-subject" data-i18n="对齐透明主体大小与位置" checked>对齐透明主体大小与位置</sp-checkbox><sp-checkbox id="match-color" data-i18n="匹配未选中上下文颜色">匹配未选中上下文颜色</sp-checkbox><p id="edit-controls-help" data-i18n="换背景或扩大轮廓时关闭“保留原透明轮廓”。对齐依据透明边界，可能改变局部比例；不满意时关闭。颜色匹配仅校正小幅整体偏色。" class="hint">换背景或扩大轮廓时关闭“保留原透明轮廓”。对齐依据透明边界，可能改变局部比例；不满意时关闭。颜色匹配仅校正小幅整体偏色。</p><sp-checkbox id="remember-source-access" data-i18n="记住原图文件授权">记住原图文件授权</sp-checkbox><button id="forget-source-access" data-i18n="清除原图文件授权">清除原图文件授权</button><p class="hint" data-i18n="默认仅在本次会话复用已授权的原文件。勾选后在插件私有存储中保存最多 32 个文件授权；不随配置、历史或日志导出。每次仍读取实际文件并检查颜色声明。取消勾选移除保存的授权；清除按钮也移除本次会话授权。">默认仅在本次会话复用已授权的原文件。勾选后在插件私有存储中保存最多 32 个文件授权；不随配置、历史或日志导出。每次仍读取实际文件并检查颜色声明。取消勾选移除保存的授权；清除按钮也移除本次会话授权。</p><p id="source-access-status" class="hint" role="status"></p></div></section>
-<label><span data-i18n="输出位深">输出位深</span><select id="output-depth"><option value="8" data-i18n="8-bit（兼容）" selected>8-bit（兼容）</option><option value="16" data-i18n="16-bit SDR（需保存节点）">16-bit SDR（需保存节点）</option></select></label><p class="hint" data-i18n="16 位结果可直接新建 16 位文档；回填 8 位文档会降为 8 位。">16 位结果可直接新建 16 位文档；回填 8 位文档会降为 8 位。</p>
-</section>
-<p id="submission-info" class="hint notice"></p>
+<div id="editor-layout">
+  <div id="editor-main">
+    <div id="task-picker" role="group">
+      <div class="row tabs workspace-tabs"><button data-i18n="照片修图" id="tab-local" class="active">照片修图</button><button id="tab-cosplay" data-i18n="光影与素材">光影与素材</button><button data-i18n="生图" id="tab-t2i">生图</button></div>
+      <label id="mode-field"><span data-i18n="任务模式">任务模式</span><select id="mode"></select></label>
+      <div id="task-modes" role="group" class="choice-strip"></div>
+    </div>
+    <div id="asset-input-group" style="display:none">
+    <label><span data-i18n="素材类型">素材类型</span><select id="asset-preset"><option value="objects" selected data-i18n="物体与粒子">物体与粒子</option><option value="atmosphere" data-i18n="光效与氛围">光效与氛围</option></select></label>
+    <label><span data-i18n="素材输入">素材输入</span><select id="asset-input"><option value="subject-v1" selected data-i18n="参考主体 · 独立放置">参考主体 · 独立放置</option><option value="selection-v1" data-i18n="参考当前图片与选区">参考当前图片与选区</option><option value="text" data-i18n="仅文字生成独立素材">仅文字生成独立素材</option></select></label>
+    <div id="asset-placement-controls"><label><span data-i18n="素材活动范围">素材活动范围</span><select id="asset-scope"><option value="context" selected data-i18n="主体周围的矩形区域">主体周围的矩形区域</option><option value="document" data-i18n="整张画布">整张画布</option></select></label><label id="asset-margin-field"><span data-i18n="向主体周围扩展（%）">向主体周围扩展（%）</span><input id="asset-margin" type="number" value="50" min="0" max="100"></label><label><span data-i18n="与主体的关系">与主体的关系</span><select id="asset-occlusion"><option value="front" selected data-i18n="前景叠加 · 允许遮住主体">前景叠加 · 允许遮住主体</option><option value="behind" data-i18n="主体遮挡 · 素材只在主体外显示">主体遮挡 · 素材只在主体外显示</option></select></label></div>
+    <p id="asset-input-help" class="hint"></p></div>
+    <div id="relight-entry" style="display:none"><label><span data-i18n="布光范围">布光范围</span><select id="relight-scope"><option value="selection" selected data-i18n="当前选区">当前选区</option><option value="document" data-i18n="整张图像">整张图像</option></select></label><button id="open-relight" class="primary" data-i18n="打开布光工作台">打开布光工作台</button><p class="hint" data-i18n="先选择布光范围，再打开工作台。选区或整张图像减去保护区决定回填范围；更改范围后请重新读取原图。">先选择布光范围，再打开工作台。选区或整张图像减去保护区决定回填范围；更改范围后请重新读取原图。</p><button id="relight-reuse-history" style="display:none" data-i18n="将历史布光复用到当前原图">将历史布光复用到当前原图</button></div>
+    <section id="selection-tools" class="form-section">
+      <div class="scope-heading">
+        <h3 data-i18n="来源与范围">来源与范围</h3>
+        <p id="document-context" class="hint" role="status"></p>
+      </div>
+      <div class="scope-notes">
+        <p id="selection-instruction" class="hint"></p>
+        <button id="toggle-mode-help" aria-expanded="false" aria-controls="mode-help" style="display:none"></button>
+      </div>
+      <p id="mode-help" class="hint" style="display:none"></p>
+      <div id="capture-actions">
+        <button data-i18n="预览选区" id="capture">预览选区</button>
+        <button id="layer-selection" data-i18n="图层透明度替换选区" disabled>图层透明度替换选区</button>
+        <button id="toggle-protection" aria-controls="protection-body" aria-expanded="false" data-i18n="保护区 ▸">保护区 ▸</button>
+      </div>
+      <div id="protection-body" class="row" style="display:none">
+        <button data-i18n="设为保护区" id="protect">设为保护区</button>
+        <button data-i18n="清除保护" id="clear-protection">清除保护</button>
+      </div>
+      <p id="source-color-warning" class="hint color-warning" role="alert" style="display:none"></p>
+      <div class="range-actions">
+        <button id="restore-selection" data-i18n="恢复上次选区并重新读取" disabled>恢复上次选区并重新读取</button>
+        <button id="toggle-preview" aria-expanded="true" aria-controls="preview-block" style="display:none"></button>
+        <button id="toggle-source-info" aria-expanded="false" aria-controls="source-details" style="display:none"></button>
+      </div>
+      <div id="preview-block">
+        <div id="selection-previews" class="previews" style="display:none">
+          <img id="source-preview" alt=""><img id="subject-preview" style="display:none" alt=""><img id="mask-preview" alt="">
+        </div>
+        <p id="range-legend" class="hint" style="display:none"></p>
+      </div>
+      <div id="source-details"><p id="source-info" class="hint" data-i18n="先圈选编辑范围。保护区可保留人物与重要细节。">先圈选编辑范围。保护区可保留人物与重要细节。</p></div>
+    </section>
+    <section id="blend-create-controls" class="form-section" style="display:none"><label><span data-i18n="融合方式">融合方式</span><select id="blend-output-kind"><option value="lighting-layers" selected data-i18n="保留细节 · 只应用光影">保留细节 · 只应用光影</option><option value="full-result" data-i18n="AI 重绘主体">AI 重绘主体</option></select></label><p class="hint" data-i18n="从环境光参考提取明暗与冷暖，在原图上应用。参考变化较弱时不会额外增强光照。">从环境光参考提取明暗与冷暖，在原图上应用。参考变化较弱时不会额外增强光照。</p></section>
+    <div id="prompt-group" class="prompt-section">
+      <div class="editor-heading">
+        <label for="prompt" id="prompt-label" data-i18n="描述修改或生成内容">描述修改或生成内容</label>
+        <button id="expand-prompt" aria-expanded="false" aria-controls="prompt"></button>
+      </div>
+      <sp-textarea id="prompt" aria-labelledby="prompt-label" placeholder="描述选区中要修改的内容，及需要保留的细节"></sp-textarea>
+    </div>
+    <div id="edit-tools">
+      <div class="tool-rail">
+        <button id="toggle-presets" aria-expanded="false" aria-controls="presets-body"></button>
+        <button id="toggle-edges" aria-expanded="false" aria-controls="edges-body"></button>
+        <button id="toggle-reference" aria-expanded="false" aria-controls="reference-body"></button>
+      </div>
+      <div id="photo-presets" class="tool-options"><div id="presets-body" style="display:none"><div class="row fields"><label><span data-i18n="场景预设（可选）">场景预设（可选）</span><select id="preset-category"><option value="portrait" selected data-i18n="人像">人像</option><option value="landscape" data-i18n="风光">风光</option></select></label><label><span data-i18n="选择预设">选择预设</span><select id="photo-preset"></select></label></div><p id="photo-preset-preview" class="hint" style="display:none"></p><button id="apply-photo-preset" data-i18n="使用预设" disabled>使用预设</button><p class="hint" data-i18n="先预览，再使用：切换任务并替换描述，不会自动生成。请按说明准备选区，生成后检查效果。">先预览，再使用：切换任务并替换描述，不会自动生成。请按说明准备选区，生成后检查效果。</p></div></div>
+      <div id="edge-blend-controls" class="tool-options"><div id="edges-body" style="display:none"><sp-checkbox id="edge-blend-auto" checked data-i18n="自动设置边缘融合宽度">自动设置边缘融合宽度</sp-checkbox><label><span data-i18n="边缘融合（原图像素）">边缘融合（原图像素）</span><input id="edge-blend" type="number" value="128" min="0" max="1024" step="1"></label><p class="hint" data-i18n="用于局部修图、服装修复和角色参考。自动为选区短边的 15%（8–512 像素）；手动可设 0–1024，0 关闭。向外渐变，保护区不变。">用于局部修图、服装修复和角色参考。自动为选区短边的 15%（8–512 像素）；手动可设 0–1024，0 关闭。向外渐变，保护区不变。</p></div></div>
+      <div id="reference-options" class="tool-options"><div id="reference-body" style="display:none"><label class="check"><input type="checkbox" id="reference-assume-srgb"><span data-i18n="本次参考图无配置时按 sRGB 近似读取">本次参考图无配置时按 sRGB 近似读取</span></label><p class="hint" data-i18n="仅用于临时副本，原文件不变；可能出现色差，每次选择图片后自动取消勾选。">仅用于临时副本，原文件不变；可能出现色差，每次选择图片后自动取消勾选。</p><div class="row"><button data-i18n="选择图片" id="reference">选择图片</button><button data-i18n="清除参考" id="clear-reference">清除参考</button></div><label><span data-i18n="参考用途">参考用途</span><select id="usage"><option data-i18n="服装" value="服装">服装</option><option data-i18n="道具" value="道具">道具</option><option data-i18n="材质" value="材质">材质</option><option data-i18n="场景" value="场景">场景</option></select></label><p data-i18n="一张 PNG / JPEG / WebP，读取为 sRGB 8-bit；默认要求可识别的色彩配置。" id="reference-info" class="hint">一张 PNG / JPEG / WebP，读取为 sRGB 8-bit；默认要求可识别的色彩配置。</p><p id="reference-color-warning" class="hint" style="display:none" role="status"></p></div></div>
+    </div>
+  </div>
+  <div id="editor-options">
+    <section id="generation-section" class="form-section">
+      <div class="editor-heading">
+        <h3 id="generation-title" data-i18n="输出">输出</h3>
+        <button id="toggle-generation" aria-controls="generation-body" aria-expanded="false"></button>
+      </div>
+      <div class="quick-output">
+        <div class="quantity-field">
+          <label id="quantity-label" for="count" data-i18n="候选数量">候选数量</label>
+          <input id="count" type="number" value="1" min="1" max="4">
+          <div id="quantity-options" role="group" aria-labelledby="quantity-label" class="choice-strip"></div>
+        </div>
+        <label><span data-i18n="分辨率">分辨率</span><select id="resolution"><option value="768">768</option><option value="992" selected>992</option><option value="1024">1024</option></select></label>
+      </div>
+      <p id="generation-summary" class="hint"></p>
+      <div id="generation-body" style="display:none">
+        <label><span data-i18n="应用位置">应用位置</span><select id="destination"><option data-i18n="原选区新图层" value="selection">原选区新图层</option><option data-i18n="新文档（生图／素材）" value="document">新文档（生图／素材）</option></select></label>
+        <label><span data-i18n="输出位深">输出位深</span><select id="output-depth"><option value="8" data-i18n="8-bit（兼容）" selected>8-bit（兼容）</option><option value="16" data-i18n="16-bit SDR（需保存节点）">16-bit SDR（需保存节点）</option></select></label><p class="hint" data-i18n="16 位结果可直接新建 16 位文档；回填 8 位文档会降为 8 位。">16 位结果可直接新建 16 位文档；回填 8 位文档会降为 8 位。</p>
+        <section class="fold"><button data-i18n="进阶参数 ▸" id="toggle-advanced" class="disclosure" aria-controls="advanced-body" aria-expanded="false">进阶参数 ▸</button><div id="advanced-body"><div class="row fields"><label><span data-i18n="步数">步数</span><input id="steps" type="number" value="25" min="1" max="100"></label><label><span data-i18n="种子">种子</span><input id="seed" type="number" value="42" min="0"></label></div><sp-checkbox id="lock-seed" data-i18n="锁定种子">锁定种子</sp-checkbox><label id="margin-field"><span data-i18n="上下文边距（%）">上下文边距（%）</span><input id="margin" type="number" value="15" min="0" max="100"></label><sp-checkbox id="guide" data-i18n="范围辅助图（视觉参考）" checked>范围辅助图（视觉参考）</sp-checkbox><sp-checkbox id="preserve-alpha" data-i18n="编辑保留原透明轮廓" checked>编辑保留原透明轮廓</sp-checkbox><sp-checkbox id="align-subject" data-i18n="对齐透明主体大小与位置" checked>对齐透明主体大小与位置</sp-checkbox><sp-checkbox id="match-color" data-i18n="匹配未选中上下文颜色">匹配未选中上下文颜色</sp-checkbox><p id="edit-controls-help" data-i18n="换背景或扩大轮廓时关闭“保留原透明轮廓”。对齐依据透明边界，可能改变局部比例；不满意时关闭。颜色匹配仅校正小幅整体偏色。" class="hint">换背景或扩大轮廓时关闭“保留原透明轮廓”。对齐依据透明边界，可能改变局部比例；不满意时关闭。颜色匹配仅校正小幅整体偏色。</p><sp-checkbox id="remember-source-access" data-i18n="记住原图文件授权">记住原图文件授权</sp-checkbox><button id="forget-source-access" data-i18n="清除原图文件授权">清除原图文件授权</button><p class="hint" data-i18n="默认仅在本次会话复用已授权的原文件。勾选后在插件私有存储中保存最多 32 个文件授权；不随配置、历史或日志导出。每次仍读取实际文件并检查颜色声明。取消勾选移除保存的授权；清除按钮也移除本次会话授权。">默认仅在本次会话复用已授权的原文件。勾选后在插件私有存储中保存最多 32 个文件授权；不随配置、历史或日志导出。每次仍读取实际文件并检查颜色声明。取消勾选移除保存的授权；清除按钮也移除本次会话授权。</p><p id="source-access-status" class="hint" role="status"></p></div></section>
+      </div>
+    </section>
+    <div id="workflow-guide" class="workflow-guide" role="status">
+      <div class="workflow-copy"><h3 id="workflow-title"></h3><p id="workflow-help" class="hint"></p></div>
+      <button id="workflow-next"></button>
+    </div>
+  </div>
+</div>
 </div>
 <div id="view-results" class="panel-page" data-panel-page="results" role="tabpanel" aria-labelledby="nav-results" style="display:none">
 <p id="candidate-color-warning" class="hint color-warning" role="alert" style="display:none"></p>
-<section class="results page-section"><h3 data-i18n="候选预览">候选预览</h3><p data-i18n="生成或读取历史后，候选会显示在这里。" id="candidate-empty" class="hint">生成或读取历史后，候选会显示在这里。</p><div id="candidates" role="group" aria-label="Candidates"></div><p id="candidate-caption" class="preview-caption" role="status"></p><section id="blend-result-controls" class="form-section" style="display:none" aria-busy="false"><div class="row blend-view-tabs" role="group" aria-label="Blend views"><button id="blend-view-source" data-i18n="原图">原图</button><button id="blend-view-composite" data-i18n="融合预览">融合预览</button><button id="blend-view-ai" data-i18n="AI 参考">AI 参考</button></div><label><span data-i18n="应用方式">应用方式</span><select id="blend-result-output"><option value="lighting-layers" selected data-i18n="保留细节 · 只应用光影">保留细节 · 只应用光影</option><option value="full-result" data-i18n="AI 重绘主体">AI 重绘主体</option></select></label><div id="blend-extraction-controls"><label><span data-i18n="光效还原">光效还原</span><div class="blend-slider-row"><sp-slider id="blend-fidelity-slider" min="0" max="100" step="1" value="100"></sp-slider><input id="blend-fidelity" type="number" min="0" max="100" step="1" value="100"></div></label><label><span data-i18n="细节保护">细节保护</span><div class="blend-slider-row"><sp-slider id="blend-detail-protection-slider" min="0" max="100" step="1" value="65"></sp-slider><input id="blend-detail-protection" type="number" min="0" max="100" step="1" value="65"></div></label><p class="hint" data-i18n="调整后在本地重提取，不会重新生成；每个候选单独保存。">调整后在本地重提取，不会重新生成；每个候选单独保存。</p></div><p id="blend-processing-status" class="hint" role="status"></p></section><div id="asset-result-controls" style="display:none"><label><span data-i18n="素材预览">素材预览</span><select id="asset-preview-view"><option value="raw" selected data-i18n="仅素材 · 检查透明与残留">仅素材 · 检查透明与残留</option><option value="composite" data-i18n="叠加预览 · 不改变导出">叠加预览 · 不改变导出</option></select></label><p class="hint" data-i18n="叠加预览只显示捕获范围，最长边 1280px；另存与应用始终使用原始素材。">叠加预览只显示捕获范围，最长边 1280px；另存与应用始终使用原始素材。</p></div><div id="detail-frame"><img id="detail-preview" alt=""></div><p id="candidate-target" class="hint"></p><p id="candidate-warning" class="hint" role="alert" style="display:none"></p><label class="candidate-picker"><span data-i18n="当前候选">当前候选</span><select id="candidate-select"></select></label><div class="row"><button data-i18n="100% 查看" id="zoom">100% 查看</button><button data-i18n="另存 PNG" id="export">另存 PNG</button><button data-i18n="另存 AI 参考图" id="export-ai-reference" style="display:none">另存 AI 参考图</button><button data-i18n="新文档查看" id="new-document">新文档查看</button></div><p id="ai-reference-export-info" class="hint" data-i18n="另存 PNG 保存本地光影重组；AI 参考图保存模型原始输出。" style="display:none">另存 PNG 保存本地光影重组；AI 参考图保存模型原始输出。</p><label id="applied-opacity"><span data-i18n="已应用图层不透明度">已应用图层不透明度</span><sp-slider id="opacity" value="100" min="0" max="100"></sp-slider></label></section>
+<section class="results page-section">
+<div class="results-toolbar">
+  <button id="back-to-editor" data-i18n="返回编辑">返回编辑</button>
+  <div id="candidate-traversal" style="display:none">
+    <button id="previous-result" data-i18n="上一张">上一张</button>
+    <button id="next-result" data-i18n="下一张">下一张</button>
+  </div>
+</div>
+<h3 id="results-heading" data-i18n="候选预览">候选预览</h3><p data-i18n="生成或读取历史后，候选会显示在这里。" id="candidate-empty" class="hint">生成或读取历史后，候选会显示在这里。</p>
+<p id="candidate-caption" class="preview-caption" role="status"></p>
+<div id="comparison-controls" style="display:none" aria-busy="false">
+<div class="row comparison-tabs" role="group"><button id="compare-source" data-i18n="原图">原图</button><button id="compare-split" data-i18n="分屏">分屏</button><button id="compare-candidate" data-i18n="候选">候选</button></div></div>
+<div id="detail-frame" aria-busy="false"><p id="preview-loading" class="hint" role="status" data-i18n="正在准备预览…">正在准备预览…</p><img id="detail-preview" alt=""><div id="comparison-mask" style="display:none"><img id="comparison-source" alt=""></div><div id="comparison-line" style="display:none"></div></div>
+<div id="comparison-slider" style="display:none"><span data-i18n="原图">原图</span><sp-slider id="comparison-divider" min="5" max="95" step="1" value="50"></sp-slider><span data-i18n="候选">候选</span></div>
+<p id="comparison-note" class="hint" role="status" style="display:none"></p>
+<div id="candidates" role="group" aria-label="Candidates"></div>
+<section id="blend-result-controls" class="form-section" style="display:none" aria-busy="false"><div class="row blend-view-tabs" role="group" aria-label="Blend views"><button id="blend-view-source" data-i18n="原图">原图</button><button id="blend-view-composite" data-i18n="融合预览">融合预览</button><button id="blend-view-ai" data-i18n="AI 参考">AI 参考</button></div><label><span data-i18n="应用方式">应用方式</span><select id="blend-result-output"><option value="lighting-layers" selected data-i18n="保留细节 · 只应用光影">保留细节 · 只应用光影</option><option value="full-result" data-i18n="AI 重绘主体">AI 重绘主体</option></select></label><div id="blend-extraction-controls"><label><span data-i18n="光效还原">光效还原</span><div class="blend-slider-row"><sp-slider id="blend-fidelity-slider" min="0" max="100" step="1" value="100"></sp-slider><input id="blend-fidelity" type="number" min="0" max="100" step="1" value="100"></div></label><label><span data-i18n="细节保护">细节保护</span><div class="blend-slider-row"><sp-slider id="blend-detail-protection-slider" min="0" max="100" step="1" value="65"></sp-slider><input id="blend-detail-protection" type="number" min="0" max="100" step="1" value="65"></div></label><p class="hint" data-i18n="调整后在本地重提取，不会重新生成；每个候选单独保存。">调整后在本地重提取，不会重新生成；每个候选单独保存。</p></div><p id="blend-processing-status" class="hint" role="status"></p></section>
+<div id="asset-result-controls" style="display:none"><label><span data-i18n="素材预览">素材预览</span><select id="asset-preview-view"><option value="raw" selected data-i18n="仅素材 · 检查透明与残留">仅素材 · 检查透明与残留</option><option value="composite" data-i18n="叠加预览 · 不改变导出">叠加预览 · 不改变导出</option></select></label><p class="hint" data-i18n="叠加预览只显示捕获范围，最长边 1280px；另存与应用始终使用原始素材。">叠加预览只显示捕获范围，最长边 1280px；另存与应用始终使用原始素材。</p></div>
+<p id="candidate-target" class="hint"></p><p id="candidate-warning" class="hint" role="alert" style="display:none"></p>
+<div id="result-secondary" class="row"><button data-i18n="100% 查看" id="zoom">100% 查看</button><button data-i18n="另存 PNG" id="export">另存 PNG</button><button data-i18n="另存 AI 参考图" id="export-ai-reference" style="display:none">另存 AI 参考图</button><button data-i18n="新文档查看" id="new-document">新文档查看</button></div><p id="ai-reference-export-info" class="hint" data-i18n="另存 PNG 保存本地光影重组；AI 参考图保存模型原始输出。" style="display:none">另存 PNG 保存本地光影重组；AI 参考图保存模型原始输出。</p>
+<label id="picker" class="candidate-picker"><span data-i18n="当前候选">当前候选</span><select id="candidate-select"></select></label>
+<label id="applied-opacity"><span data-i18n="已应用图层不透明度">已应用图层不透明度</span><sp-slider id="opacity" value="100" min="0" max="100"></sp-slider></label></section>
 </div>
 <div id="view-history" class="panel-page" data-panel-page="history" role="tabpanel" aria-labelledby="nav-history" style="display:none">
 <section class="page-section history-page"><h3 data-i18n="历史">历史</h3><div id="history-layout">
@@ -69,14 +158,21 @@
 </main>
 <footer class="panel-bottom">
 <div id="pending-notice" class="notice" style="display:none" role="status"><p id="pending-summary" class="hint"></p><button id="open-pending" data-i18n="处理未确认任务">处理未确认任务</button></div>
-<div class="global-feedback"><div id="task-progress" style="display:none" aria-busy="false"><p id="progress-label" class="hint"></p><sp-progressbar id="progress-bar" max="100" value="0" show-value="false"></sp-progressbar></div>
-<p data-i18n="先圈选、描述，再生成。预览确认后应用。" id="status" role="status">先圈选、描述，再生成。预览确认后应用。</p>
+<div class="global-feedback"><div id="task-progress" style="display:none" aria-busy="false"><p id="progress-label" class="hint"></p><sp-progressbar id="progress-bar" aria-labelledby="progress-label" max="100" value="0" show-value="false"></sp-progressbar></div>
+<p id="status" role="status" style="display:none">先圈选、描述，再生成。预览确认后应用。</p>
 <div id="diagnostic-box" role="alert" style="display:none"><div class="diagnostic-header"><h3 id="diagnostic-title"></h3><button id="dismiss-diagnostic" data-i18n="关闭错误">关闭错误</button></div><p id="diagnostic-summary" class="hint"></p><p id="diagnostic-action" class="hint"></p><div class="row"><button id="diagnostic-primary" style="display:none"></button><button id="toggle-error-details" data-i18n="技术详情">技术详情</button><button id="export-error-report" data-i18n="导出诊断报告" style="display:none">导出诊断报告</button></div><p id="diagnostic-copy-status" class="hint" role="status"></p><sp-textarea id="diagnostic-details" readonly style="display:none"></sp-textarea></div>
 </div>
 <button id="view-ready-results" data-i18n="查看已保存候选" style="display:none">查看已保存候选</button>
+<div id="delivery" data-panel-action="create">
+  <div class="delivery-summary">
+    <p id="send-summary" role="status"></p>
+    <button id="review-inputs" aria-controls="submission-info" aria-expanded="false" data-i18n="详情">详情</button>
+  </div>
+  <p id="submission-info" class="hint notice" style="display:none" tabindex="0"></p>
+</div>
 <div class="row actions">
 <div class="context-action" data-panel-action="create"><button data-i18n="生成候选" id="generate" class="primary">生成候选</button></div>
-<div class="context-action" data-panel-action="results" style="display:none"><button data-i18n="应用为新图层" id="apply" class="primary">应用为新图层</button></div>
+<div id="result-action" class="context-action" data-panel-action="results" style="display:none"><button data-i18n="应用为新图层" id="apply" class="primary">应用为新图层</button></div>
 <button data-i18n="取消本任务" id="cancel" disabled>取消本任务</button>
 </div>
 </footer>

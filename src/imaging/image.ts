@@ -10,8 +10,11 @@ export function rasterDepth(image:Raster):8|16 {return image.rgba instanceof Uin
 export function rasterMax(image:Raster):255|65535 {return rasterDepth(image)===16?65535:255;}
 export function pixelArray(image:Raster,length:number):Uint8Array|Uint16Array {return rasterDepth(image)===16?new Uint16Array(length):new Uint8Array(length);}
 export function convertDepth(image:Raster,depth:8|16):Raster {
-  const scale=(depth===16?65535:255)/rasterMax(image);
-  return {...image,rgba:depth===16?Uint16Array.from(image.rgba,v=>Math.round(v*scale)):Uint8Array.from(image.rgba,v=>Math.round(v*scale))};
+  if(depth===rasterDepth(image))return {...image,rgba:image.rgba.slice()};
+  const scale=(depth===16?65535:255)/rasterMax(image),input=image.rgba;
+  const rgba=depth===16?new Uint16Array(input.length):new Uint8Array(input.length);
+  for(let i=0;i<input.length;i++)rgba[i]=Math.round(input[i]*scale);
+  return {...image,rgba};
 }
 export const MAX_PIXELS=16_000_000;
 export function checkSize(width:number,height:number):void {
@@ -19,7 +22,10 @@ export function checkSize(width:number,height:number):void {
 }
 export function effectiveMask(m:Uint8Array,p?:Uint8Array):Uint8Array {
   if(p&&p.length!==m.length) throw new Error('保护区尺寸与编辑区不同');
-  return Uint8Array.from(m,(value,i)=>Math.round(value*(255-(p?.[i]??0))/255));
+  if(!p)return m.slice();
+  const out=new Uint8Array(m.length);
+  for(let i=0;i<m.length;i++)out[i]=Math.round(m[i]*(255-p[i])/255);
+  return out;
 }
 export function makeMapping(bounds:Bounds,resolution:number):{bounds:Bounds;width:number;height:number} {
   const w=bounds.right-bounds.left,h=bounds.bottom-bounds.top;checkDocumentSize(w,h);
@@ -42,7 +48,7 @@ export function decodePng(bytes:Uint8Array,options:{allowUntagged?:boolean}={}):
   try {
   const sig=[137,80,78,71,13,10,26,10];
   if(bytes.length<33||sig.some((x,i)=>bytes[i]!==x)) throw new Error('需要有效 PNG 图片');
-  const view=new DataView(buffer(bytes));checkSize(view.getUint32(16),view.getUint32(20));
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);checkSize(view.getUint32(16),view.getUint32(20));
   if(![8,16].includes(bytes[24])) throw new Error('仅支持 RGB / RGBA 8/16-bit PNG');
   validatePngColor(bytes,options.allowUntagged);
   const checked=checkedPixelPng(bytes),image=UPNG.decode(buffer(checked.bytes));
@@ -67,19 +73,47 @@ export function resize(image:Raster,width:number,height:number):Raster {
   checkSize(width,height);checkSize(image.width,image.height);
   if(image.rgba.length!==image.width*image.height*4) throw new Error('RGBA 缓冲区尺寸错误');
   if(width===image.width&&height===image.height) return {...image,rgba:image.rgba.slice()};
-  const rgba=pixelArray(image,width*height*4);
-  for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
-    const sx=Math.max(0,Math.min(image.width-1,(x+0.5)*image.width/width-0.5));
-    const sy=Math.max(0,Math.min(image.height-1,(y+0.5)*image.height/height-0.5));
-    const x0=Math.floor(sx),y0=Math.floor(sy),dx=sx-x0,dy=sy-y0;
-    const indices=[(y0*image.width+x0)*4,(y0*image.width+Math.min(x0+1,image.width-1))*4,(Math.min(y0+1,image.height-1)*image.width+x0)*4,(Math.min(y0+1,image.height-1)*image.width+Math.min(x0+1,image.width-1))*4];
-    const weights=[(1-dx)*(1-dy),dx*(1-dy),(1-dx)*dy,dx*dy];
-    const i=(y*width+x)*4;let alpha=0;
-    for(let k=0;k<4;k++) alpha+=image.rgba[indices[k]+3]*weights[k];
-    rgba[i+3]=Math.round(alpha);
-    for(let c=0;c<3;c++) {let value=0;for(let k=0;k<4;k++) value+=image.rgba[indices[k]+c]*image.rgba[indices[k]+3]*weights[k];rgba[i+c]=alpha?Math.round(value/alpha):0;}
+  const rgba=pixelArray(image,width*height*4),input=image.rgba,sw=image.width,sh=image.height;
+  // No per-pixel arrays. Keep the old weight order and straight-alpha rounding
+  // for both 8- and 16-bit pixels, including fully transparent neighborhoods.
+  for(let y=0;y<height;y++){
+    const sy=Math.max(0,Math.min(sh-1,(y+.5)*sh/height-.5));
+    const y0=Math.floor(sy),dy=sy-y0,top=y0*sw*4,bottom=Math.min(sh-1,y0+1)*sw*4;
+    for(let x=0;x<width;x++){
+      const sx=Math.max(0,Math.min(sw-1,(x+.5)*sw/width-.5));
+      const x0=Math.floor(sx),dx=sx-x0,left=x0*4,right=Math.min(sw-1,x0+1)*4;
+      const a=top+left,b=top+right,c=bottom+left,d=bottom+right;
+      const wa=(1-dx)*(1-dy),wb=dx*(1-dy),wc=(1-dx)*dy,wd=dx*dy;
+      const aa=input[a+3],ab=input[b+3],ac=input[c+3],ad=input[d+3];
+      const alpha=aa*wa+ab*wb+ac*wc+ad*wd,i=(y*width+x)*4;
+      rgba[i+3]=Math.round(alpha);
+      if(alpha)for(let k=0;k<3;k++){
+        const value=input[a+k]*aa*wa+input[b+k]*ab*wb+input[c+k]*ac*wc+input[d+k]*ad*wd;
+        rgba[i+k]=Math.round(value/alpha);
+      }
+    }
   }
   return {width,height,rgba};
+}
+
+/** Match resize(maskRaster(...)) exactly, without retaining native RGBA
+ * copies of grayscale planes. Existing masks depend on its tie rounding. */
+export function resizeEditMask(mask:Uint8Array,sw:number,sh:number,width:number,height:number):Uint8Array {
+  checkSize(sw,sh);checkSize(width,height);
+  if(mask.length!==sw*sh)throw new Error('蒙版尺寸错误');
+  if(sw===width&&sh===height)return mask.slice();
+  const out=new Uint8Array(width*height);
+  for(let y=0;y<height;y++){
+    const sy=Math.max(0,Math.min(sh-1,(y+.5)*sh/height-.5)),y0=Math.floor(sy),dy=sy-y0;
+    const top=y0*sw,bottom=Math.min(sh-1,y0+1)*sw;
+    for(let x=0;x<width;x++){
+      const sx=Math.max(0,Math.min(sw-1,(x+.5)*sw/width-.5)),left=Math.floor(sx),dx=sx-left,right=Math.min(sw-1,left+1);
+      const a=(1-dx)*(1-dy),b=dx*(1-dy),c=(1-dx)*dy,d=dx*dy;
+      const value=mask[top+left]*255*a+mask[top+right]*255*b+mask[bottom+left]*255*c+mask[bottom+right]*255*d;
+      out[y*width+x]=Math.round(value/(255*a+255*b+255*c+255*d));
+    }
+  }
+  return out;
 }
 export function expandPixels(image:Raster,actual:Bounds,requested:Bounds,level=0):Raster {
   if(!Number.isInteger(level)||level<0||level>10) throw new Error('缓存层级无效');

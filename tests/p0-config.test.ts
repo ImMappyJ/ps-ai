@@ -40,7 +40,7 @@ test('P0 rejects gateway settings and an existing output directory before networ
 
 function backend(setup:{outputDir:string},depth:8|16,mode:'ready'|'lost'|'unknown'|'timeout'|'invalid-output'='ready'){
   const requests:{url:string;method:string;body?:any}[]=[],posts:string[]=[],pixels=depth===16?new Uint16Array([1,2,3,65535,4,5,6,32768,7,8,9,0]):new Uint8Array([1,2,3,255,4,5,6,128,7,8,9,0]);
-  const output=encodePng({width:3,height:1,rgba:pixels});let uploaded=0;
+  const output=encodePng({width:3,height:1,rgba:pixels});const uploaded=new Set<string>();
   const nodes=JSON.parse(readFileSync(new URL('./fixtures/comfy-nodes.json',import.meta.url),'utf8'));
   delete nodes.UnetLoaderGGUF;nodes.UNETLoader={input:{required:{unet_name:[[models.unet]],weight_dtype:[['default','fp8_e4m3fn']]}},output:['MODEL']};
   nodes.CLIPLoader.input.required.clip_name[0]=[models.clip];nodes.VAELoader.input.required.vae_name[0]=[models.vae];nodes.PS_AISavePNG16=structuredClone(nodes.SaveImage);
@@ -53,7 +53,13 @@ function backend(setup:{outputDir:string},depth:8|16,mode:'ready'|'lost'|'unknow
       const cls=route.split('/').pop()!;
       return json(nodes[cls]?{[cls]:nodes[cls]}:{});
     }
-    if(route==='/upload/image')return json({name:`input-${uploaded++}.png`,subfolder:'ps-ai'});
+    if(route==='/upload/image'){
+      const head=Buffer.from(init!.body as ArrayBuffer).subarray(0,300).toString('latin1');
+      const name=/filename="([\w-]+\.png)"/.exec(head)?.[1];
+      assert.ok(name&&/^[\da-f-]{36}-.+\.png$/.test(name),'uploads must use the requested UUID filename');
+      assert.equal(uploaded.has(name),false);uploaded.add(name);
+      return json({name,subfolder:'ps-ai',type:'input'});
+    }
     if(route==='/prompt'){
       const files=(await fs.readdir(setup.outputDir)).filter(name=>name.endsWith('-job.json'));
       const record=(await Promise.all(files.map(async name=>JSON.parse(await fs.readFile(path.join(setup.outputDir,name),'utf8'))))).find(record=>record.id===body.prompt_id);

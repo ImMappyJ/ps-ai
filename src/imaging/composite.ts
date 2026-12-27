@@ -9,7 +9,12 @@ export function backgroundEditMask(source:Raster,subjectMask:Uint8Array,protecti
   backgroundMasks(source,subjectMask,protectionMask);const max=rasterMax(source);
   // Partial source alpha needs a full-cover reconstructed patch; multiplying an
   // inverted selection by source alpha leaves holes after NORMAL source-over.
-  return Uint8Array.from(subjectMask,(s,p)=>source.rgba[p*4+3]<max?255-(protectionMask?.[p]??0):Math.round((255-s)*(255-(protectionMask?.[p]??0))/255));
+  const mask=new Uint8Array(subjectMask.length);
+  for(let p=0;p<mask.length;p++){
+    const allowed=255-(protectionMask?.[p]??0);
+    mask[p]=source.rgba[p*4+3]<max?allowed:Math.round((255-subjectMask[p])*allowed/255);
+  }
+  return mask;
 }
 export function prepareBackgroundCandidate(image:Raster,source:Raster,subjectMask:Uint8Array,protectionMask?:Uint8Array):Raster {
   valid(image);backgroundMasks(source,subjectMask,protectionMask);

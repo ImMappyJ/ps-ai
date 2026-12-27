@@ -1,6 +1,8 @@
 import {GatewayClient} from './gateway-client';import {platformUrl,PLATFORMS,validateApiKey} from './platforms';import type {PlatformId} from './platforms';
 import {t} from '../../localization/i18n';
-import {relayProof} from './relay-auth';import {uuid} from './client';
+import {DiagnosticError} from '../../diagnostics/diagnostics';
+import {backendRequest,HttpError} from './http';
+import {relayProof} from './relay-auth';
 const FILES=['ps-ai-gateway.mjs','start-ps-ai-relay.cmd','start-ps-ai-relay.ps1'];
 // UXP entry-based storage and shell only. Never import Node or pass secrets in argv.
 export class RelayController {
@@ -13,9 +15,19 @@ export class RelayController {
   private client(id:PlatformId,model:string){return new GatewayClient(platformUrl(id),model,this.transport,30000,this.token,true);}
   private async alive(id:PlatformId){
     if(!await this.readSession())return false;
-    const nonce=uuid()+'-'+Date.now().toString(36),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1000);let response:Response;
-    try{response=await this.transport(platformUrl(id)+'/psai/v1/handshake',{redirect:'error',headers:{'X-PSAI-Challenge':nonce},signal:controller.signal});}catch{return false;}finally{clearTimeout(timer);}
-    try{const body=await response.json();if(response.ok&&body.provider===id&&body.proof===relayProof(this.token!,id,nonce))return true;}catch{}
+    const challenge=new Uint8Array(32);
+    try{crypto.getRandomValues(challenge);}
+    catch{throw new Error(t('无法生成安全的本机服务验证请求，请检查 Photoshop 版本'));}
+    const nonce=Array.from(challenge,byte=>byte.toString(16).padStart(2,'0')).join('');
+    try{
+      const body=await backendRequest({
+        api:'PS-AI gateway',transport:this.transport,url:platformUrl(id)+'/psai/v1/handshake',
+        init:{headers:{'X-PSAI-Challenge':nonce}},timeoutMs:1000
+      });
+      if(body?.provider===id&&body.proof===relayProof(this.token!,id,nonce))return true;
+    }catch(error){
+      if(error instanceof DiagnosticError&&(error.code==='unreachable'||error.code==='timeout'))return false;
+    }
     throw new Error(t('本地服务平台身份不匹配'));
   }
   private async ensure(id:PlatformId){
@@ -35,9 +47,21 @@ export class RelayController {
   private async configure(id:PlatformId,apiKey:string){
     // Identity is checked with our private token before sending a credential.
     const caps=await this.client(id,PLATFORMS[id].model).connect();if(caps.provider!==id)throw new Error(t('本地服务平台身份不匹配'));
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
-    try{const response=await this.transport(platformUrl(id)+'/psai/v1/configure',{method:'POST',redirect:'error',signal:controller.signal,headers:{Authorization:`Bearer ${this.token}`,'Content-Type':'application/json'},body:JSON.stringify({apiKey})});if(!response.ok)throw new Error(t(response.status===409?'请先处理此平台的未完成任务，再更换或清除 Key':'本地服务未接受配置，请重新连接'));}
-    finally{clearTimeout(timer);}
+    const result=await this.command(id,'configure',{apiKey});
+    if(typeof result?.configured!=='boolean'||apiKey&&!result.configured)
+      throw new Error(t('本地服务未接受配置，请重新连接'));
+  }
+  private async command(id:PlatformId,action:'configure'|'shutdown',body?:{apiKey:string}){
+    try{
+      return await backendRequest({
+        api:'PS-AI gateway',transport:this.transport,url:platformUrl(id)+'/psai/v1/'+action,timeoutMs:5000,
+        init:{method:'POST',headers:{Authorization:'Bearer '+this.token,'Content-Type':'application/json'},
+          ...(body?{body:JSON.stringify(body)}:{})}
+      });
+    }catch(error){
+      throw new Error(t(error instanceof HttpError&&error.status===409?
+        '请先处理此平台的未完成任务，再更换或清除 Key':'本地服务未接受配置，请重新连接'));
+    }
   }
   private keyName(id:PlatformId){return 'platform-api-key:'+id;}
   private async key(id:PlatformId):Promise<string>{try{const bytes=await this.uxp.storage.secureStorage.getItem(this.keyName(id));return Array.from(bytes as Uint8Array,b=>String.fromCharCode(b)).join('');}catch{return '';}}
@@ -45,5 +69,8 @@ export class RelayController {
   async saveKey(id:PlatformId,value:string){const key=validateApiKey(value);await this.ensure(id);await this.configure(id,key);await this.uxp.storage.secureStorage.setItem(this.keyName(id),key);}
   async clearKey(id:PlatformId){await this.ensure(id);await this.configure(id,'');if(await this.hasKey(id))await this.uxp.storage.secureStorage.removeItem(this.keyName(id));}
   async connect(id:PlatformId,model:string){await this.ensure(id);const key=await this.key(id);if(key)await this.configure(id,key);const client=this.client(id,model);client.token=this.token;await client.connect();return client;}
-  async stop(id:PlatformId){if(!await this.alive(id))return;const response=await this.transport(platformUrl(id)+'/psai/v1/shutdown',{method:'POST',redirect:'error',headers:{Authorization:`Bearer ${this.token}`}});if(!response.ok)throw new Error(t('本地服务未接受配置，请重新连接'));}
+  async stop(id:PlatformId){
+    if(!await this.alive(id))return;
+    if((await this.command(id,'shutdown'))?.stopping!==true)throw new Error(t('本地服务未接受配置，请重新连接'));
+  }
 }

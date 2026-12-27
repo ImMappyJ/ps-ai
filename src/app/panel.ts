@@ -1,13 +1,18 @@
 import {PhotoshopLightingColor} from '../infrastructure/photoshop/lighting-color';
-import {encodeNativePixels,validateNativeLightingSource} from '../imaging/native-lighting';
+import {EditorControls,editTool} from './editor-controls';
+import {ResultComparison,comparisonViews} from './result-comparison';
+import {resolveBatch,validateDraft,type BatchDraft} from './batch-request';
+import {prepareSubmission,modelInput} from './generation-batch';
+import {planTask,modelRestriction,type TaskPlan} from '../generation/task-plan';
+import {validateNativeLightingSource} from '../imaging/native-lighting';
 import {supportsEdgeBlend} from '../features/editing/edge-blend';
 import {RelayController} from '../infrastructure/backends/relay-controller';import {isPlatform,PLATFORMS} from '../infrastructure/backends/platforms';import type {PlatformId} from '../infrastructure/backends/platforms';import {connectionId,rememberConnection,switchConnection} from '../infrastructure/config/profile';import type {ConnectionId} from '../infrastructure/config/profile';
-import {ComfyClient,uuid,OutputFile} from '../infrastructure/backends/client';import {JobCoordinator,JobRecord,blocksGeneration} from '../generation/jobs';
-import {buildGraph,TEMPLATE_VERSION,templateForDepth} from '../generation/workflow';import {intent,Workspace,isBackgroundMode} from '../generation/intent';import {BackendSettings,defaultSettings,validateSettings,diffusionLoader} from '../infrastructure/config/profile';
-import {Raster,encodePng,decodePng,decodeModelPng,resize,maskRaster,makeMapping,rasterDepth} from '../imaging/image';
+import {ComfyClient,uuid,OutputFile} from '../infrastructure/backends/client';import {JobCoordinator,JobRecord,blocksGeneration,jobOrigin,matchesEndpoint} from '../generation/jobs';
+import {templateForDepth} from '../generation/workflow';import {Workspace,isBackgroundMode} from '../generation/intent';import {BackendSettings,defaultSettings,validateSettings,diffusionLoader} from '../infrastructure/config/profile';
+import {Raster,encodePng,decodePng,decodeModelPng,resize,makeMapping,rasterDepth} from '../imaging/image';
 import {PhotoshopAdapter,Capture,Protection,Snapshot,SelectionRange,type ReferenceRaster} from '../infrastructure/photoshop/photoshop';import {Storage,type HistoryCleanupStatus} from '../infrastructure/storage/storage';import {runHostProbe} from '../diagnostics/p0-host';
 import {createSourceColorReader} from '../infrastructure/photoshop/source-color';
-import {editBehavior,editModelInput} from '../features/editing/edit-behavior';
+import {editBehavior} from '../features/editing/edit-behavior';
 import {validateAssetPlacement,type AssetPlacement} from '../features/assets/asset-placement';
 import {prepareAssetCompositePreview} from './candidate-preparation';
 import {t,setLanguage,errorText,english} from '../localization/i18n';
@@ -16,18 +21,20 @@ import {rangePreview} from '../features/editing/range-preview';
 import {diagnostic,DiagnosticError} from '../diagnostics/diagnostics';import type {Stage} from '../diagnostics/diagnostics';import {checkEnvironment} from '../diagnostics/environment';
 import {BUILD_ID} from '../diagnostics/build';
 import {GatewayClient} from '../infrastructure/backends/gateway-client';
-import {DEFAULT_GATEWAY_MODEL,GATEWAY_TEMPLATE,validateGeneration} from '../infrastructure/backends/gateway-protocol';
-import type {GatewayCapabilities,GenerationRequest,AssetContext} from '../infrastructure/backends/gateway-protocol';
-import {RelightSession,RelightDraftStore,relightTaskMetadata,type FrozenRelightSubmission,type RelightTaskMetadata,type RelightScope,type RelightOutputKind} from '../features/relight/relight-session';
+import {DEFAULT_GATEWAY_MODEL,GATEWAY_TEMPLATE} from '../infrastructure/backends/gateway-protocol';
+import type {GatewayCapabilities,AssetContext} from '../infrastructure/backends/gateway-protocol';
+import {RelightSession,RelightDraftStore,type FrozenRelightSubmission,type RelightTaskMetadata,type RelightScope,type RelightOutputKind} from '../features/relight/relight-session';
 import {RelightWorkbench,type RelightResult} from '../features/relight/relight-workbench';
 import {validateRelightExtractionSettings,type RelightExtractionSettings} from '../features/relight/relight-layers';
-import {blendTaskMetadata,validateBlendTaskMetadata,withBlendProcessing,assertBlendLightingCapture,type BlendTaskMetadata} from '../features/blend/blend-session';
-import {compileRelightScene,validateRelightScene,validateRelightSupplement,type RelightScene,type RelightCapabilities} from '../features/relight/relight-scene';
+import {validateBlendTaskMetadata,withBlendProcessing,assertBlendLightingCapture,type BlendTaskMetadata} from '../features/blend/blend-session';
+import {validateRelightScene,validateRelightSupplement,type RelightScene} from '../features/relight/relight-scene';
 import {PanelViews,OperationFeedback,ResultNavigation,CandidatePreview,SourceCaption,captureSizeSummary,localValidationMessage,isSourceCaptureDiagnostic,createCandidateCard,setCandidateCardState,displayPreview as preview} from './panel-view';import type {OperationContext,PanelPage,CaptureSizeDetails} from './panel-view';
 import {HistoryTable,historyTaskType,historyPrompt,historyState,historySource,historyDate} from './history-table';
-import {prepareCandidate,prepareLightingLayerApplication,prepareEditAnalysisApplication,prepareSelectionAssetApplication,preflightEditAnalysisCandidate,preflightSelectionAssetCandidate,preflightEdgeBlendCandidate,historyOutputName,loadCandidateSource,type PreparedCandidate} from './candidate-preparation';
+import {prepareCandidate,prepareLightingLayerApplication,prepareEditAnalysisApplication,prepareSelectionAssetApplication,historyOutputName,loadCandidateSource,type PreparedCandidate} from './candidate-preparation';
 import {planRelightMemory,downsampleSnapshotMask,resampleGray} from '../imaging/budget';
-import {observeRelightSource} from './relight-source-monitor';
+import {CreateView} from './create-view';
+import {inspectDocument,selectLayerPixels,activeHistoryKey} from '../infrastructure/photoshop/document-context';
+import {observeSource,observeRelightSource,watchAppliedHistory} from './relight-source-monitor';
 import {suggestModelMappings} from '../diagnostics/model-discovery';
 import {HistoryPreview} from './history-preview';
 import {taskModes as modes,currentTask,photoPresets} from './photo-presets';
@@ -58,12 +65,25 @@ async function checkBackend(backend:ComfyClient|GatewayClient,value:BackendSetti
   return result;
 }
 const el=(id:string):any=>document.getElementById(id);
+const createView=new CreateView(el);
+const comparison=new ResultComparison(el);
+let stopDocumentWatch:(()=>void)|undefined,stopHistoryWatch:(()=>void)|undefined;
 const feedback=new OperationFeedback(),resultNavigation=new ResultNavigation();
 let activeOperation:OperationContext|undefined,panelVisible=false,initialization:Promise<void>|undefined,pointerActive=false,navigationTimer:ReturnType<typeof setTimeout>|undefined,copyTimer:ReturnType<typeof setTimeout>|undefined;
 let historyDetail=false,historyScrollTop=0;
-const views=new PanelViews(document,()=>{clearConfirmation=undefined;historyUi();renderDiagnostic();}),candidatePreview=new CandidatePreview(),sourceCaption=new SourceCaption(el('source-info'),el('source-color-warning'));
+const views=new PanelViews(document,page=>{
+  clearConfirmation=undefined;
+  if(!busy&&!taskActive){el('status').style.display='none';el('task-progress').style.display='none';}
+  historyUi();renderDiagnostic();
+  if(page==='create')refreshDocumentContext();
+  stopHistoryWatch?.();stopHistoryWatch=undefined;
+  if(page==='results'){resultNavigation.dismiss();candidateUi();}
+}),candidatePreview=new CandidatePreview(),sourceCaption=new SourceCaption(el('source-info'),el('source-color-warning'));
 el('build-id').textContent=BUILD_ID;
-let workspace:Workspace='local',capture:Capture|undefined,protection:Protection|undefined,reference:ReferenceRaster|undefined;
+let workspace:Workspace='local',protection:Protection|undefined,reference:ReferenceRaster|undefined;
+// A thumbnail needs only a cheap source guard. Full image planes belong to
+// the running batch, never to a passive Create view.
+let sourcePreview:{verify:()=>void;blendError?:string}|undefined,activeBatchCapture:Capture|undefined;
 let lastSelection:{range:SelectionRange;workspace:Workspace;mode:string}|undefined;
 let current:JobRecord|undefined,busy=false,stopBatch=false,zoomed=false;
 let historyRecords:JobRecord[]=[],detachAcknowledgedId:string|undefined;
@@ -72,9 +92,10 @@ interface Candidate extends PreparedCandidate {job:JobRecord;bytes:Uint8Array;pr
 function lightingPreviewLabel(candidate:PreparedCandidate):string|undefined {return candidate.outputKind==='lighting-layers'?candidate.lightingState==='composite'?'光影合成预览':'AI 参考图（提取失败，仅供检查）':undefined;}
 function assertLightingComposite(candidate:Candidate):void {if(candidate.outputKind==='lighting-layers'&&candidate.lightingState!=='composite')throw candidate.lightingFailure??new DiagnosticError('relight-extraction','lighting-extraction',t('本地光影提取未完成；原始 AI 参考图已保留，请检查参考图和来源的作用范围。'));}
 let candidates:Candidate[]=[];
+let displayedCandidateId:string|undefined,failedPreviewId:string|undefined;
 type BlendView='source'|'composite'|'ai';
 let blendView:BlendView='composite',blendSelectedId:string|undefined,blendRevision=0,blendViewRevision=0,blendPending=false,blendCommitting=false;
-let blendTimer:ReturnType<typeof setTimeout>|undefined,blendGenerationOpen=false,blendProtectionOpen=false;
+let blendTimer:ReturnType<typeof setTimeout>|undefined,protectionOpen=false;
 let blendDraft:{outputKind:RelightOutputKind;extraction:RelightExtractionSettings}|undefined;
 let blendMessage:{key:string;values:string[]}|undefined;
 function blendStatus(key?:string,...values:string[]):void {blendMessage=key?{key,values}:undefined;renderBlendStatus();}
@@ -114,7 +135,7 @@ function outputDepth():8|16{return el('output-depth').value==='16'?16:8;}
 function draftSettings(id:ConnectionId=el('backend-kind').value):BackendSettings{return validateSettings({schemaVersion:1,baseUrl:el('backend-url').value,language:el('language').value,autoViewResults:el('auto-view-results').checked!==false,outputDepth:outputDepth(),connections:draftConnections,...(id!=='comfyui'?{backend:'gateway',gatewayModel:el('gateway-model').value}:{}),...(isPlatform(id)?{platform:id}:{}),models:{unet:el('model-unet').value,clip:el('model-clip').value,vae:el('model-vae').value}});}
 async function keyStatus(){const id=el('backend-kind').value,request=++keyRequest;if(!isPlatform(id))return;const saved=await relay.hasKey(id);if(request===keyRequest&&el('backend-kind').value===id)el('key-status').textContent=t(saved?'Key 已保存（加密）':'尚未保存 Key');}
 async function connectDraft(value:BackendSettings){if(!value.platform)return backendClient(value);const ready=await relay.connect(value.platform,value.gatewayModel??PLATFORMS[value.platform].model);relayTokens.set(value.platform,ready.token!);gatewayCatalog=ready.capabilities;gatewayCatalogBase=value.baseUrl;return ready;}
-function connectionSignature(value:BackendSettings){return JSON.stringify([value.backend??'comfyui',value.platform,value.gatewayModel,value.baseUrl,value.models.unet,value.models.clip,value.models.vae,String(uxp.host?.version??'')]);}
+function connectionSignature(value:BackendSettings){return JSON.stringify([value.backend??'comfyui',value.platform,value.backend==='gateway'?value.gatewayModel??DEFAULT_GATEWAY_MODEL:undefined,value.baseUrl,value.models.unet,value.models.clip,value.models.vae,String(uxp.host?.version??'')]);}
 function setupSignature(value:BackendSettings){return JSON.stringify([connectionSignature(value),templateForDepth(value.outputDepth)]);}
 function platformName(){const id=isPlatform(el('backend-kind').value)?el('backend-kind').value:gatewayCatalog?.provider;return t(id==='bailian'?'百炼':id==='gemini'?'Google Gemini':id==='openai'?'OpenAI Images':id??'所选平台');}
 function renderSetup(){
@@ -126,38 +147,79 @@ function renderSetup(){
   el('setup-check').disabled=busy||setupStep<2;el('setup-example').disabled=busy||setupStep!==3;
 }
 function showSetup(step=1){setupStep=step;views.show('settings');el('setup-body').style.display='block';renderSetup();}
-function renderConnection(dirty=false){el('connection').textContent=t(connectionState==='已连接'?(dirty?'待检查':el('backend-kind').value==='comfyui'?'节点已检查':'已连接'):connectionState);}
+function renderConnection(dirty=false){
+  el('connection').setAttribute('data-connected',String(!dirty&&connectionState==='已连接'));
+  el('connection').textContent=t(connectionState==='已连接'?(dirty?'待检查':el('backend-kind').value==='comfyui'?'节点已检查':'已连接'):connectionState);}
 function renderModelRoute(){try{el('model-route').textContent=t(diffusionLoader(el('model-unet').value)==='UNETLoader'?'原生 Safetensors · ComfyUI 内置加载器 UNETLoader':'GGUF · UnetLoaderGGUF');}catch{el('model-route').textContent=t('模型映射无效');}}
 function connection(value:string){connectionState=value;renderConnection();workflowUi();}
-function workflowUi():void {
-  const mode=el('mode').value,pending=historyRecords.some(blocksGeneration);
-  let dirty=!settingsReady;
-  try{dirty=dirty||connectionSignature(draftSettings())!==connectionSignature(settings);}catch{dirty=true;}
-  renderConnection(dirty);
-  let sourceReady=!!capture;
-  if(capture)try{sourceReady=activeDocumentId()===capture.snapshot.documentId&&adapter.sourceAvailability(capture.snapshot,true)==='current';}catch{sourceReady=false;}
-  const needsSource=el('selection-tools').style.display!=='none';
-  const step=busy?'busy':pending?'pending':dirty||connectionState!=='已连接'?'connection':mode==='relight'?'relight':needsSource&&!sourceReady?'source':mode==='reference'&&!reference?'reference':mode!=='remove'&&mode!=='blend'&&!el('prompt').value.trim()?'prompt':'ready';
-  const copy:Record<string,[string,string,string]>={
-    busy:['正在处理当前操作','可切换页面查看信息；生成任务的取消操作始终位于底部。','正在处理…'],
-    pending:['先处理未确认任务','按原任务 ID 恢复或取消，避免重复提交。','处理未确认任务'],
-    connection:[dirty?'保存并检查连接':'先检查服务连接','进入设置连接已有服务。检查连接不会生成图片。','打开连接设置'],
-    relight:['选择范围并布置光照','打开工作台读取来源，调整光照后再明确生成。','打开布光工作台'],
-    source:['先确认来源与范围','在 Photoshop 建立选区，再读取预览；生成前仍会重新捕获。','预览选区'],
-    reference:['添加角色参考图','选择参考图片，再描述希望借用的外观或服装。','选择图片'],
-    prompt:['描述希望发生的变化','说明要改变什么，以及需要保留的形状与细节。','填写描述'],
-    ready:['已准备好生成','检查范围和参数后，点击底部生成按钮。结果将在单独页面比较。','查看生成设置']
-  };
-  const [title,help,action]=copy[step];
-  el('workflow-guide').setAttribute('data-step',step);el('workflow-title').textContent=t(title);el('workflow-help').textContent=t(help);el('workflow-next').textContent=t(action);el('workflow-next').disabled=busy;
-  el('generation-summary').textContent=t('{0} 个候选 · {1}px · {2} 位 · {3}',el('count').value,el('resolution').value,outputDepth(),t(el('destination').value==='document'?'新文档':'来源选区'));
+function renderCompactLabels():void{
+  const mode=el('mode').value;
+  editor.resize({
+    en:settings.language==='en-US',results:candidates.length,mode,hasReference:!!reference,
+    subject:assetMode(mode)&&el('asset-input').value==='subject-v1',
+    protectedArea:!!protection,protectionOpen
+  });
 }
-function status(text:string){el('status').textContent=errorText(text);el('status').style.display='block';}
+function refreshDocumentContext(plan=activePlan()):void{
+  if(!panelVisible||plan.target==='none')return;
+  const info=inspectDocument(ps,plan.target==='document');
+  createView.renderDocument(info,plan,busy||sourceCaptures>0);
+  if(sourcePreview&&!busy&&!sourceCaptures){
+    try{sourcePreview.verify();}
+    catch{
+      clearCapturePreview();
+      sourceCaption.show('来源或选区已改变，请重新预览');
+    }
+  }
+}
+let promptFilled=false;
+function hasPrompt(){return !!el('prompt').value?.trim();}
+function workflowUi():void {
+  const plan=activePlan();
+  promptFilled=hasPrompt();
+  el('range-legend').style.display=el('selection-previews').style.display==='flex'?'block':'none';
+  editor.renderQuantity();
+  let connection:BackendSettings|undefined;
+  try{connection=draftSettings();}catch{/* A partially typed origin is never a destination. */}
+  const dirty=!settingsReady||!connection||connectionSignature(connection)!==connectionSignature(settings);
+  renderConnection(dirty);
+  const model=connection?.backend==='gateway'&&gatewayCatalogBase===connection.baseUrl?
+    gatewayCatalog?.models.find(m=>m.id===connection?.gatewayModel):undefined;
+  createView.render({
+    compact:editor.compactOptions,plan,dirty,connection,reference:!!reference,sourceReady:!!sourcePreview,hasPrompt:promptFilled,
+    busy,pending:historyRecords.some(blocksGeneration),connected:connectionState==='已连接',
+    restriction:model?modelRestriction(plan,model):undefined,platformName:platformName(),
+    destination:el('destination').value,count:el('count').value,resolution:el('resolution').value,depth:outputDepth()
+  });
+}
+function status(text:string,kind=''){
+  const node=el('status');
+  node.textContent=errorText(text);node.setAttribute('data-kind',kind);node.style.display='block';
+}
 function sourceAccessStatus(message:string){sourceAccessNotice++;sourceAccessMessage=message;el('source-access-status').textContent=t(message);}
 function relightScope():RelightScope {const scope=el('relight-scope').value;if(scope!=='selection'&&scope!=='document')throw new Error(t('布光范围无效，请重新选择'));return scope;}
-function taskPhase(text:string,percent=0){el('task-progress').style.display='block';el('task-progress').setAttribute('aria-busy',String(taskActive));el('progress-label').textContent=batchPosition+text;el('progress-bar').setAttribute('value',String(percent));relightWorkbench?.progress(batchPosition+text);}
-function startTask(){taskActive=true;taskSucceeded=false;batchPosition='';taskPhase(t("准备任务…"));}
-function endTask(){taskActive=false;taskPhase(taskSucceeded?t("候选已保存"):el('status').textContent,taskSucceeded?100:0);}
+function taskPhase(text:string,percent=0,id?:string){
+  const label=batchPosition+text+(id?' · '+id.slice(0,8):'');
+  el('task-progress').style.display='block';
+  el('task-progress').setAttribute('aria-busy',String(taskActive));
+  el('progress-label').textContent=label;
+  el('progress-bar').setAttribute('value',String(percent));
+  if(taskActive){
+    // Report one live phase. Leave the separate status line for the outcome.
+    el('status').textContent=label;
+    el('status').style.display='none';
+  }
+  relightWorkbench?.progress(batchPosition+text);
+}
+function startTask(){
+  current=undefined;taskActive=true;taskSucceeded=false;batchPosition='';
+  taskPhase(t("准备任务…"));
+}
+function endTask(){
+  taskActive=false;
+  taskPhase(taskSucceeded?t("候选已保存"):el('status').textContent,taskSucceeded?100:0);
+  el('task-progress').style.display='none';
+}
 function option(select:any,value:string,text:string){const node=document.createElement('option');node.value=value;node.textContent=t(text);select.appendChild(node);}
 function assetMode(mode=el('mode').value):boolean{return workspace==='cosplay'&&['effect','atmosphere'].includes(mode);}
 function assetContext():AssetContext|undefined {
@@ -168,25 +230,33 @@ function assetContext():AssetContext|undefined {
 }
 function assetPlacement():AssetPlacement|undefined {return assetContext()==='subject-v1'?validateAssetPlacement({version:'subject-v1',scope:el('asset-scope').value,occlusion:el('asset-occlusion').value}):undefined;}
 function captureMargin():number {return Number(el(assetContext()==='subject-v1'?'asset-margin':'margin').value)/100;}
+function activePlan(frozen?:FrozenRelightSubmission):TaskPlan {
+  const mode=frozen?'relight':el('mode').value;
+  return planTask({
+    workspace:frozen?'cosplay':workspace,mode,destination:frozen?'selection':el('destination').value,
+    backend:el('backend-kind').value==='comfyui'?'comfyui':'gateway',hasReference:!!reference,
+    context:frozen?undefined:assetContext(),placement:frozen?undefined:assetPlacement(),
+    relightScope:mode==='relight'?(frozen?.scope??relightScope()):undefined,
+    blendOutput:mode==='blend'?el('blend-output-kind').value:undefined,
+    guide:!!el('guide').checked,preserveAlpha:!!el('preserve-alpha').checked,
+    alignSubject:!!el('align-subject').checked,matchColor:!!el('match-color').checked,
+    edgeBlend:el('edge-blend-auto').checked===true?'auto':Number(el('edge-blend').value)
+  });
+}
 function inputUi(){
   photoPresetUi();
   el('reference-color-warning').style.display=reference?.colorReason==='assumed-srgb'?'block':'none';
   el('reference-color-warning').textContent=reference?.colorReason==='assumed-srgb'?t('参考图色彩：假定 sRGB；颜色可能有偏差。'):'';
   const mode=el('mode').value,blend=mode==='blend',structuredRelight=mode==='relight',nextPromptKind=blend?'blend':mode==='remove'||structuredRelight?undefined:'ordinary';
-  const create=el('view-create');create.insertBefore(el('selection-tools'),el('prompt-group'));
-  create.insertBefore(el('blend-create-controls'),blend?el('prompt-group'):el('toggle-reference').parentElement);
   el('edge-blend-controls').style.display=supportsEdgeBlend(mode)?'block':'none';el('edge-blend-auto').disabled=busy||sourceCaptures>0;el('edge-blend').disabled=busy||sourceCaptures>0||el('edge-blend-auto').checked===true;
   el('blend-create-controls').style.display=blend?'block':'none';el('blend-output-kind').disabled=busy;
-  el('capture').textContent=t(blend?'读取当前图片与选区':'预览选区');
-  el('toggle-protection').style.display='block';el('protection-body').style.display=blendProtectionOpen?'flex':'none';
-  el('toggle-protection').textContent=t('保护区')+(blendProtectionOpen?' ▾':' ▸');el('toggle-protection').setAttribute('aria-expanded',String(blendProtectionOpen));
-  el('generation-title').style.display='block';el('toggle-generation').style.display='block';el('generation-body').style.display=blendGenerationOpen?'block':'none';
-  el('toggle-generation').textContent=t('生成设置')+(blendGenerationOpen?' ▾':' ▸');el('toggle-generation').setAttribute('aria-expanded',String(blendGenerationOpen));
+  el('toggle-protection').style.display='block';el('protection-body').style.display=protectionOpen?'flex':'none';
+  el('toggle-protection').setAttribute('data-protected',String(!!protection));
+  el('toggle-protection').setAttribute('aria-expanded',String(protectionOpen));
   for(const id of ['margin-field','align-subject','match-color','edit-controls-help'])el(id).style.display=blend?'none':'';
-  if(blend){el('selection-tools').insertBefore(el('selection-previews'),el('capture-actions'));el('destination').value='selection';}
-  else el('selection-tools').insertBefore(el('selection-previews'),el('range-legend'));
+  if(blend)el('destination').value='selection';
   if(nextPromptKind&&nextPromptKind!==promptKind){promptDrafts[promptKind]=el('prompt').value;el('prompt').value=promptDrafts[nextPromptKind];promptKind=nextPromptKind;}
-  el('prompt-group').style.display=mode==='remove'||structuredRelight?'none':'block';el('prompt-label').textContent=t(blend?'补充要求（可选）':'描述修改或生成内容');
+  el('prompt-group').style.display=mode==='remove'||structuredRelight?'none':'block';el('prompt-label').textContent=t(blend?'补充要求（可选）':workspace==='t2i'?'画面描述':mode==='background'?'新背景描述':mode==='reference'?'参考要求':assetMode(mode)?'素材描述':'修改描述');
   el('relight-entry').style.display=structuredRelight?'block':'none';el('open-relight').disabled=relightOpenBlocked();el('relight-reuse-history').disabled=busy||sourceCaptures>0;el('generate').textContent=t(structuredRelight?'打开布光工作台':blend?'生成环境光参考':'生成候选');
   const asset=assetMode(mode),context=assetContext(),standalone=workspace==='t2i'&&el('destination').value==='document'||asset&&!context;el('selection-tools').style.display=standalone?'none':'block';el('prompt').setAttribute('placeholder',blend?t('可选：补充光影、色彩或融合要求'):workspace==='t2i'?t("描述要生成的画面、主体与风格"):workspace==='cosplay'?t("描述服装道具、光影方向、角色参考或氛围效果"):t("描述选区中要修改的内容，及需要保留的细节"));
   el('asset-input-group').style.display=asset?'block':'none';el('asset-input').disabled=busy;
@@ -194,19 +264,24 @@ function inputUi(){
   el('asset-placement-controls').style.display=subjectAsset?'block':'none';
   el('asset-margin-field').style.display=el('asset-scope').value==='context'?'block':'none';
   for(const id of ['asset-input','asset-preset','asset-scope','asset-occlusion','asset-margin'])el(id).disabled=busy||sourceCaptures>0;
-  if(subjectAsset){el('margin-field').style.display='none';el('capture').textContent=t('读取主体并预览活动范围');}
+  if(subjectAsset)el('margin-field').style.display='none';
   el('asset-input-help').textContent=t(subjectAsset?'先选主体，再设置素材活动范围。来源、主体参照与放置图分开送模；结果只作为独立素材图层，不替换原图。请检查是否残留人物、背景或辅助图，透明不代表已正确分离。':context?'来源图与有效灰度范围图会一起送模，输出位置不改变输入。范围仅供参考，请检查结果是否残留来源人物、背景或范围图。':'仅使用文字生成独立素材，不读取当前图片；可另存 PNG 或新建文档。');
   if(asset&&!context)el('destination').value='document';el('destination').disabled=busy||blend||asset&&!context;
-  el('toggle-reference').parentElement.style.display=asset?'none':'block';
+  el('toggle-reference').style.display=asset?'none':'block';
+  el('reference-options').style.display=asset?'none':'block';
+  el('toggle-edges').style.display=supportsEdgeBlend(mode)?'block':'none';
+  editor.render(workspace,mode,busy||sourceCaptures>0,!!reference);
+  renderCompactLabels();
   el('range-legend').textContent=t(context?'实际送模预览：左为 sRGB 8-bit 来源图，右为扣除保护区后的灰度范围图；白色可放置，黑色不放置，灰色为羽化。':'橙色：实际编辑 · 蓝色：手动保护 · 灰色：只提供上下文。回填使用真实灰度蒙版。');
   if(subjectAsset)el('range-legend').textContent=t('从左到右：来源、主体参照、实际放置范围。最后一张白色可放置、黑色不放置；主体遮挡与保护区只扣除一次。');
   el('subject-preview').style.display=subjectAsset?'block':'none';el('selection-previews').classList.toggle('subject-asset',subjectAsset);
-  const restorable=workspace!=='t2i'&&mode!=='relight'&&!standalone&&(!!context||el('destination').value==='selection');el('restore-selection').style.display=restorable?'block':'none';el('restore-selection').disabled=busy||!restorable||lastSelection?.workspace!==workspace||lastSelection?.mode!==mode;
+  const restorable=workspace!=='t2i'&&mode!=='relight'&&!standalone&&(!!context||el('destination').value==='selection');el('restore-selection').disabled=busy||!restorable||lastSelection?.workspace!==workspace||lastSelection?.mode!==mode;
+  el('restore-selection').style.display=restorable&&lastSelection?.workspace===workspace&&lastSelection?.mode===mode?'block':'none';
   const platform=isPlatform(el('backend-kind').value),cloud=el('backend-kind').value!=='comfyui',model=gatewayCatalogBase===el('backend-url').value?gatewayCatalog?.models.find(m=>m.id===el('gateway-model').value):undefined;
   const background=isBackgroundMode(mode);
-  el('selection-tools').querySelector('h3').textContent=t('2 · 确定来源与范围');
-  el('generation-title').textContent=t('3 · 生成与输出');
-  el('selection-instruction').textContent=t(background?'选择要保留的主体，不要反选。':blend?'选择已放入环境中的前景主体。':structuredRelight?'选择要布光的范围，或明确选择整张图像。':context?'选择素材应出现的区域。':'选择要修改的区域；保护区可保留重要细节。');
+  el('selection-tools').querySelector('h3').textContent=t(background||blend||subjectAsset?'主体':'范围');
+  el('selection-instruction').textContent=t(background?'选中要保留的主体，发送整张画布。':blend?'选中前景主体，发送整张画布。':structuredRelight?'选择要布光的范围，或明确选择整张图像。':context?'选择素材应出现的区域。':'选择要修改的区域；保护区可保留重要细节。');
+  el('selection-instruction').style.display=background||blend||structuredRelight||context?'block':'none';
   if(subjectAsset)el('selection-instruction').textContent=t('选择要参照的主体，不要把蝴蝶等素材的活动范围当成主体。此选区不再限制前景素材只能出现在人物内部。');
   for(const [id,forced] of [['preserve-alpha',background||asset],['align-subject',background||blend||structuredRelight||asset],['match-color',background||blend||structuredRelight||asset],['guide',(background||blend)&&!cloud||asset]] as const){
     if(forced){if(!overriddenChecks.has(id))overriddenChecks.set(id,!!el(id).checked);el(id).checked=false;}
@@ -215,7 +290,6 @@ function inputUi(){
   }
   if(context)el('guide').checked=true;
   el('mode-help').textContent=background?t(cloud?'选中要保留的主体，无需反选。整张画布用于生成不透明背景，保留主体核心并融合半透明边缘；保护区保留原样。':'选中要保留的主体，无需反选。整张画布用于生成背景；选区精确控制回填，不作为黑白参考图送入 ComfyUI。主体核心和保护区保留，半透明边缘与新背景融合。'):blend?t(cloud?'选中主体，整张画布提供环境参考；只回填主体并扣除保护区。重新匹配曝光、受光和环境色，保留插画或摄影风格；请检查身份、细节和边缘。全图缩放可能降低小主体细节。':'选中主体，整张画布提供环境参考；灰度范围图不送入 ComfyUI，只用于精确回填主体并扣除保护区。重新匹配曝光、受光和环境色，保留插画或摄影风格；请检查身份、细节和边缘。全图缩放可能降低小主体细节。'):mode==='remove'?t('圈选要移除的对象后直接生成，周边用于补齐背景。'):'';
-  el('mode-help').style.display=background||blend||mode==='remove'?'block':'none';
   const kind=workspace==='t2i'?'t2i':['effect','atmosphere'].includes(el('mode').value)?'asset':'edit';
   el('gateway-key-settings').style.display=platform?'block':'none';el('backend-url').disabled=busy||platform;
   el('local-model-settings').style.display=cloud?'none':'block';el('gateway-model-settings').style.display=cloud?'block':'none';renderModelRoute();
@@ -223,8 +297,7 @@ function inputUi(){
   el('seed').disabled=busy||!!(cloud&&model?.seedMax===0);el('lock-seed').disabled=el('seed').disabled;
   el('generate').disabled=busy||!!(cloud&&model&&!model.operations.includes(kind));
   el('gateway-info').textContent=t('图像和提示词将上传 {0}。输出仅 8 位，步数由平台控制。',platformName())+(model&&!model.operations.includes('asset')?t(' 此模型不支持透明素材。'):'')+(model?.seedMax===0?t(' 此模型不支持设置随机种子。'):'')+(gatewayCatalog?.provider==='gemini'?t(' 使用方形上下文生成，再裁回原比例。'):'')+(gatewayCatalog?.provider==='openai'?t(' 开启范围辅助时使用平台蒙版；结果按请求比例还原。'):'');
-  el('submission-info').textContent=cloud?el('gateway-info').textContent:t('图像和提示词将发送至 {0}；模型输入为 sRGB 8-bit。',el('backend-url').value);
-  historyUi();renderDiagnostic();workflowUi();
+  refreshDocumentContext();historyUi();renderDiagnostic();
 }
 function candidateApplicationMode(c?:Candidate):'new'|'replace'|'bound'|'unavailable' {return c?.snapshot?(c.snapshot.captureGeometry?(adapter.sourceAvailability(c.snapshot,true)==='current'?'bound':'unavailable'):adapter.applicationMode(c.snapshot)):'unavailable';}
 function assertCandidateSource(c:Candidate):void {
@@ -233,14 +306,39 @@ function assertCandidateSource(c:Candidate):void {
   if(!Array.from(ps.app.documents as any[]).some(doc=>doc.id===s.documentId))throw new DiagnosticError('source-unavailable','apply',t('来源文档已关闭，候选已保留'));
   if(adapter.sourceAvailability(s,true)!=='current')throw new DiagnosticError('source-changed','apply',t('来源文档尺寸、颜色或内容状态已改变，请重新捕获'));
 }
+/** A queued click must never write a newly selected candidate while the
+ * previous image is still on screen. Export stays available on preview errors. */
+function updateResultActions(c?:Candidate){
+  const referenceOnly=c?.outputKind==='lighting-layers'&&c.lightingState!=='composite';
+  const apply=el('apply'),open=el('new-document'),secondary=el('result-secondary');
+  const retry=!!c&&c.job.id===failedPreviewId;
+  const standalone=!!c&&!c.snapshot&&!retry;
+  const parent=standalone?el('result-action'):secondary;
+  if(open.parentElement!==parent)parent.appendChild(open);
+  open.classList.toggle('primary',standalone);
+  secondary.style.display=c?'flex':'none';
+  apply.style.display=c?.snapshot||retry?'block':'none';
+  const blocked=busy||!c||c.job.id!==displayedCandidateId||!comparison.canUseCandidate;
+  open.disabled=blocked;
+  if(retry){
+    // Keep the local survivor reachable after e.g. a failed repaint following
+    // history cleanup. This click cannot both retry and mutate the document.
+    apply.textContent=t('重试预览');
+    apply.setAttribute('data-candidate-action','retry-preview');
+    apply.disabled=busy;
+    return;
+  }
+  apply.disabled=blocked||!c?.snapshot||!!c.warning&&!referenceOnly||
+    !!c.job.blend&&(blendPending||blendView!=='composite');
+}
 function candidateUi(){
   const c=candidates[Number(el('candidate-select').value)],bounded=!!c?.snapshot?.captureGeometry,mode=candidateApplicationMode(c);
   el('asset-result-controls').style.display=['selection-v1','subject-v1'].includes((c?.job.params as any)?.assetContext)?'block':'none';el('asset-preview-view').disabled=busy;
   const lighting=c?.outputKind==='lighting-layers',referenceOnly=lighting&&c.lightingState!=='composite';
   const blend=!!c?.job.blend,localPending=blend&&blendPending;
-  el('apply').disabled=busy||!c?.snapshot||!!c.warning&&!referenceOnly;el('apply').textContent=t(referenceOnly?'查看提取失败原因':mode==='unavailable'?'检查来源':bounded?'应用到来源文档':mode==='replace'?'替换本轮候选图层':'应用为新图层');
+  el('apply').textContent=t(referenceOnly?'查看提取失败原因':mode==='unavailable'?'检查来源':bounded?'应用到来源文档':mode==='replace'?'替换本轮候选图层':'应用为新图层');
   el('apply').setAttribute('data-candidate-action',referenceOnly||mode==='unavailable'?'inspect':'apply');
-  if(blend){el('apply').disabled=el('apply').disabled||localPending||blendView!=='composite';if(!referenceOnly&&mode!=='unavailable')el('apply').textContent=t(lighting?'应用光影组':'应用重绘主体');}
+  if(blend&&!referenceOnly&&mode!=='unavailable')el('apply').textContent=t(lighting?'应用光影组':'应用重绘主体');
   el('blend-result-controls').style.display=blend?'block':'none';el('blend-result-controls').setAttribute('aria-busy',String(localPending));
   renderBlendStatus();
   const processing=blendDraft??{outputKind:c?.outputKind??'lighting-layers',extraction:(c?.job.blend as BlendTaskMetadata|undefined)?.localExtraction??{fidelity:1,detailProtection:.65}};
@@ -257,19 +355,35 @@ function candidateUi(){
   const colorWarnings=[...(s?.colorReason==='assumed-srgb'?[t('来源色彩：假定 sRGB；颜色可能有偏差。')]:[]),...((c?.job.params as any)?.referenceColorReason==='assumed-srgb'?[t('参考图色彩：假定 sRGB；颜色可能有偏差。')]:[])];
   el('candidate-color-warning').style.display=colorWarnings.length?'block':'none';
   el('candidate-color-warning').textContent=colorWarnings.join('\n');
-  for(const id of ['zoom','export','new-document'])el(id).disabled=busy||!c;el('candidate-select').disabled=busy||!c;el('opacity').disabled=busy||!applied;el('candidate-empty').style.display=candidates.length?'none':'block';el('detail-frame').style.display=c?'block':'none';
+  for(const id of ['zoom','export'])el(id).disabled=busy||!c;el('candidate-select').disabled=busy||!c;el('candidate-empty').style.display=candidates.length?'none':'block';el('detail-frame').style.display=c?'block':'none';
+  const opacity=applied&&c?.job.id===applied.jobId?adapter.appliedOpacity(applied.documentId,applied.layerId):undefined;
+  el('applied-opacity').style.display=opacity===undefined?'none':'flex';
+  el('opacity').disabled=busy||opacity===undefined;
+  stopHistoryWatch?.();stopHistoryWatch=undefined;
+  if(opacity!==undefined&&!busy&&panelVisible&&views.current==='results')
+    stopHistoryWatch=watchAppliedHistory(()=>activeHistoryKey(ps),candidateUi);
+  if(!busy&&opacity!==undefined&&document.activeElement!==el('opacity'))el('opacity').value=opacity;
+  comparison.render(c,busy);
+  if(comparison.comparing)el('zoom').disabled=true;
+  updateResultActions(c);
+  if(!comparison.canUseCandidate)for(const id of ['export','opacity'])el(id).disabled=true;
   el('export').textContent=t(blend?'另存融合预览':'另存 PNG');
   el('export-ai-reference').style.display=lighting||blend?'block':'none';el('export-ai-reference').disabled=busy||!c||!lighting&&!blend;el('ai-reference-export-info').style.display=lighting||blend?'block':'none';
   el('ai-reference-export-info').textContent=t(referenceOnly?'此候选未形成可用光影重组；另存 AI 参考图保留模型原始输出。':'另存 PNG 保存本地光影重组；AI 参考图保存模型原始输出。');
   const index=Number(el('candidate-select').value);
   const label=blend?(blendView==='source'?'原图':blendView==='ai'?'AI 参考':'融合预览'):c?lightingPreviewLabel(c):undefined;
   el('candidate-caption').textContent=c?t('候选 {0} / {1} · {2}×{3} · {4}-bit',index+1,candidates.length,c.image.width,c.image.height,rasterDepth(c.image))+(label?' · '+t(label):''):'';
-  el('nav-results').textContent=t('结果')+(candidates.length?` · ${candidates.length}`:'');
+  el('results-heading').style.display=c?'none':'block';
+  el('candidate-traversal').style.display=candidates.length>1?'flex':'none';
+  el('previous-result').disabled=busy||!c||index<=0;
+  el('next-result').disabled=busy||!c||index>=candidates.length-1;
+  el('candidates').style.display=candidates.length>1?'flex':'none';
+  el('picker').style.display=candidates.length>1?'block':'none';
+  renderCompactLabels();
   el('candidates').setAttribute('aria-label',t('候选预览'));
   for(const card of Array.from(el('candidates').children) as HTMLElement[])setCandidateCardState(card,Number(card.getAttribute('data-candidate-index'))===index,busy);
-  el('applied-opacity').style.display=applied?'flex':'none';
 }
-function invalidateCapture(){invalidateBlendProcessing();capture=undefined;const visible=el('selection-previews').style.display!=='none';el('selection-previews').style.display='none';if(visible)sourceCaption.show('范围参数已改变，请重新预览选区');}
+function invalidateCapture(){const visible=!!sourcePreview;clearCapturePreview();if(visible)sourceCaption.show('范围参数已改变，请重新预览选区');}
 function setWorkspace(value:Workspace,mode=modes[value][0][0]){if(mode==='atmosphere')el('asset-preset').value='atmosphere';({workspace:value,mode}=currentTask(value,mode));if(workspace!==value||el('mode').value!==mode)invalidateCapture();workspace=value;const select=el('mode');select.innerHTML='';for(const [id,label] of modes[value])option(select,id,label);select.value=mode;for(const w of ['local','cosplay','t2i'])el(`tab-${w}`).className=w===value?'active':'';if(value==='t2i')el('destination').value='document';else el('destination').value='selection';inputUi();}
 function selectedPhotoPreset(){return photoPresets.find(p=>p.id===el('photo-preset').value&&p.category===el('preset-category').value);}
 function presetCopy(copy:{zh:string;en:string}):string{return settings.language==='en-US'?copy.en:copy.zh;}
@@ -288,18 +402,28 @@ function lock(value:boolean){busy=value;for(const id of ['generate','capture','r
 function showGatewayModels(selected=settings.gatewayModel??DEFAULT_GATEWAY_MODEL){const select=el('gateway-model');select.innerHTML='';for(const id of new Set([selected,...(gatewayCatalogBase===el('backend-url').value?gatewayCatalog?.models.map(m=>m.id)??[]:[])]))option(select,id,id);select.value=selected;}
 function showSettings(available?:Record<'unet'|'clip'|'vae',string[]>,value=settings) {for(const key of ['unet','clip','vae'] as const){const select=el(`model-${key}`);select.innerHTML='';for(const name of new Set([value.models[key],...(available?.[key]??[])]))option(select,name,name);select.value=value.models[key];}displayedConnection=connectionId(value);draftConnections=value.connections;el('backend-kind').value=displayedConnection;el('backend-url').value=value.baseUrl;el('output-depth').value=String(value.outputDepth??8);el('auto-view-results').checked=value.autoViewResults!==false;showGatewayModels(value.gatewayModel??(isPlatform(displayedConnection)?PLATFORMS[displayedConnection].model:DEFAULT_GATEWAY_MODEL));el('api-key').value='';void keyStatus();inputUi();}
 async function saveSettings(value:unknown){const next=rememberConnection(validateSettings(value));await store.json('settings.json',next);settings=next;client=backendClient(settings);coordinator=new JobCoordinator(client,store);settingsReady=true;restoreSettingsLanguage();showSettings();await refreshHistory();connection('待检查');status(t(settings.backend==='gateway'?'平台配置已保存；请连接检查模型与 Key。':"模型配置已保存，请连接检查；文件名可迁移，模型权重需在后端准备"));}
-async function configure(action:()=>Promise<void>){if(busy)return;lock(true);try{await action();}finally{lock(false);}}
-function assertBackend(record:JobRecord){const origin=normalizeBaseUrl(record.baseUrl??'http://localhost:8188',!!settings.platform);if(origin!==settings.baseUrl||(record.backend??'comfyui')!==(settings.backend??'comfyui'))throw new DiagnosticError('pending-backend','inference',t('任务 {0} 属于 {1} · {2}；请在设置中切回该类型和地址后恢复或取消',record.id,record.backend==='gateway'?t('平台适配服务'):'ComfyUI',origin));}
+async function configure(action:()=>Promise<unknown>){if(busy)return;lock(true);try{await action();}finally{lock(false);}}
+function assertBackend(record:JobRecord){
+  if(!matchesEndpoint(record,settings.baseUrl,settings.backend)){
+    const origin=jobOrigin(record);
+    throw new DiagnosticError('pending-backend','inference',origin?
+      t('任务 {0} 属于 {1} · {2}；请在设置中切回该类型和地址后恢复或取消',record.id,record.backend==='gateway'?t('平台适配服务'):'ComfyUI',origin):
+      t('无法确认此记录的原始服务地址，已停止远端查询'));
+  }
+}
 function restoreSettingsLanguage(){el('output-depth').value=String(settings.outputDepth??8);renderLanguage();}
 function renderLanguage(){
   setLanguage(settings.language??'zh-CN');el('language').value=settings.language??'zh-CN';
+  document.documentElement.setAttribute('lang',settings.language??'zh-CN');
+  el('main-tabs').setAttribute('aria-label',t('面板导航'));
   for(const node of Array.from(document.querySelectorAll('[data-i18n]'))){
-    if(node.id==='connection'||node.id==='source-info')continue;
+    if(node.id==='connection'||node.id==='source-info'||node.id==='status')continue;
     const key=node.getAttribute('data-i18n')!;
     // Preserve the reference filename, dimensions and fixed color declaration.
     if(node.id==='reference-info'&&node.textContent!==key&&node.textContent!==english[key])continue;
     node.textContent=t(key);
   }
+  if(!busy||!taskActive)el('status').style.display='none';
   connection(connectionState);sourceCaption.render();renderModelScanReport();
   // UXP keeps the collapsed caption when existing option text is edited.
   el('source-access-status').textContent=t(sourceAccessMessage);
@@ -396,29 +520,45 @@ function captureSizes(snapshot:Pick<Snapshot,'width'|'height'|'bounds'|'captureG
   const geometry=snapshot.captureGeometry;if(!geometry)return;
   return {documentWidth:snapshot.width,documentHeight:snapshot.height,nativeWidth:snapshot.bounds.right-snapshot.bounds.left,nativeHeight:snapshot.bounds.bottom-snapshot.bounds.top,workWidth:geometry.width,workHeight:geometry.height,...(geometry.kind==='blend-analysis'?{blendAnalysis:true}:{}),...(model?{modelWidth:model.width,modelHeight:model.height}:{}),...(output?{outputWidth:output.width,outputHeight:output.height}:{})};
 }
-function clearCapturePreview(){invalidateBlendProcessing();capture=undefined;el('selection-previews').style.display='none';for(const id of ['source-preview','subject-preview','mask-preview'])el(id).removeAttribute('src');}
-async function captureArea(expectedDocumentId=activeDocumentId(),showPreview=true,captureProtection=protection,beforeCommit?:(captured:Capture)=>void){
+function clearCapturePreview(){invalidateBlendProcessing();releaseSourcePreview();}
+function releaseSourcePreview(){sourcePreview=undefined;el('selection-previews').style.display='none';editor.renderPreview();for(const id of ['source-preview','subject-preview','mask-preview'])el(id).removeAttribute('src');}
+async function captureArea(expectedDocumentId=activeDocumentId(),showPreview=true,captureProtection=protection,beforeCommit?:(captured:Capture)=>void,plan=activePlan(),
+  options={margin:captureMargin(),resolution:Number(el('resolution').value),depth:outputDepth()},verify?:()=>void){
   const operation=activeOperation;
   return withSourceCapture(()=>withImagePixels(async()=>{
-  const mode=el('mode').value,capturedWorkspace=workspace,context=assetContext(),placement=assetPlacement();
+  const {mode,context,placement}=plan,capturedWorkspace=workspace;
   clearCapturePreview();
-  const captured=await adapter.capture(captureMargin(),captureProtection,expectedDocumentId,outputDepth(),{...(supportsEdgeBlend(mode)?{edgeBlend:el('edge-blend-auto').checked===true?'auto' as const:Number(el('edge-blend').value)}:{}),analysisResolution:Number(el('resolution').value),retainedBytes:retainedImageBytes(true),...(context?{purpose:placement?'subject-asset' as const:'selection-asset' as const,preserveNativeDepth:true,...(placement?{assetPlacement:placement,context:placement.scope==='document'?'document' as const:'selection' as const}:{})}:{}),...(isBackgroundMode(mode)?{context:'document' as const,selection:'subject-background' as const}:mode==='blend'?{context:'document' as const,selection:'edit' as const,purpose:'blend-analysis' as const,blendOutput:el('blend-output-kind').value as RelightOutputKind,preserveNativeDepth:true}:{})},beforeCommit);
+  verify?.();
+  const captured=await adapter.capture(options.margin,captureProtection,expectedDocumentId,options.depth,{
+    ...plan.captureOptions,analysisResolution:options.resolution,retainedBytes:retainedImageBytes(true)
+  },beforeCommit);
   const {snapshot:s,image}=captured;
   if(capturedWorkspace!=='t2i'&&mode!=='relight'){const raw=captured.subjectMask??captured.selectionMask;lastSelection={workspace:capturedWorkspace,mode,range:{documentId:s.documentId,sessionId:s.sessionId,width:s.width,height:s.height,mode:s.mode,depth:s.depth,bounds:{...s.bounds},mask:s.captureGeometry?raw:raw.slice()}};}
   if(captureProtection&&captured.workingCopyOf===captureProtection.documentId)captureProtection={...captureProtection,documentId:s.documentId};
   if(workspace!==capturedWorkspace||el('mode').value!==mode){inputUi();return;}
-  capture=captured;
+  adapter.assertSubmissionSource(captured);
+  const checkPreview=adapter.guardRequestedCapture(s.documentId);
   if(operation)operation.documentId=s.documentId;
   protection=captureProtection;
-  const mapping=makeMapping(s.bounds,Number(el('resolution').value)),sizes=captureSizes(s,mapping)??(context?{documentWidth:s.width,documentHeight:s.height,nativeWidth:s.bounds.right-s.bounds.left,nativeHeight:s.bounds.bottom-s.bounds.top,workWidth:image.width,workHeight:image.height,modelWidth:mapping.width,modelHeight:mapping.height}:undefined);
+  const mapping=makeMapping(s.bounds,options.resolution),sizes=captureSizes(s,mapping)??(context?{documentWidth:s.width,documentHeight:s.height,nativeWidth:s.bounds.right-s.bounds.left,nativeHeight:s.bounds.bottom-s.bounds.top,workWidth:image.width,workHeight:image.height,modelWidth:mapping.width,modelHeight:mapping.height}:undefined);
   const edit=s.captureGeometry?downsampleSnapshotMask(s,image.width,image.height):s.mask,protectedMask=s.captureGeometry?resampleGray(captured.protectionMask,s.bounds.right-s.bounds.left,s.bounds.bottom-s.bounds.top,image.width,image.height):captured.protectionMask;
   sourceCaption.show({documentId:s.documentId,width:image.width,height:image.height,protectedArea:!!protection,profile:s.profile,colorReason:s.colorReason,sizes});
-  el('source-preview').src=await preview(context?editModelInput(mode,resize(image,mapping.width,mapping.height)):image);
-  if(placement)el('subject-preview').src=await preview(maskRaster(resampleGray(captured.selectionMask,s.bounds.right-s.bounds.left,s.bounds.bottom-s.bounds.top,mapping.width,mapping.height),mapping.width,mapping.height));
-  el('mask-preview').src=await preview(context?maskRaster(resampleGray(s.mask,s.bounds.right-s.bounds.left,s.bounds.bottom-s.bounds.top,mapping.width,mapping.height),mapping.width,mapping.height):rangePreview(image,edit,protectedMask));
-  if(showPreview&&workspace===capturedWorkspace&&el('mode').value===mode)el('selection-previews').style.display='flex';
+  const input=(role:'source'|'subject'|'placement'|'guide')=>modelInput(role,captured,plan,mapping,options.resolution);
+  el('source-preview').src=await preview(context?input('source'):image);
+  if(placement)el('subject-preview').src=await preview(input('subject'));
+  el('mask-preview').src=await preview(context?input(placement?'placement':'guide'):rangePreview(image,edit,protectedMask,240));
+  checkPreview();
+  if(showPreview&&workspace===capturedWorkspace&&el('mode').value===mode){
+    sourcePreview={verify:checkPreview};
+    if(mode==='blend'&&plan.captureOptions.blendOutput==='full-result'){
+      try{assertBlendLightingCapture(captured);}
+      catch(error){sourcePreview.blendError=error instanceof Error?error.message:String(error);}
+    }
+    el('selection-previews').style.display='flex';
+    if(el('status').getAttribute('data-kind')==='layer-selection')el('status').style.display='none';
+  }
   if(operation&&activeDocumentId()===s.documentId)feedback.resolveCapture(operation);
-  inputUi();
+  inputUi();return captured;
   }));
 }
 async function restoreSelectionArea(){
@@ -439,12 +579,13 @@ async function restoreSelectionArea(){
 function retainedImageBytes(includeRelight=false):number {
   const seen=new Set<ArrayBufferLike>();let bytes=adapter.lightingColor?.retainedBytes??0;
   const count=(value?:ArrayBufferView)=>{if(value&&!seen.has(value.buffer)){seen.add(value.buffer);bytes+=value.buffer.byteLength;}};
+  const capture=activeBatchCapture;
   if(capture){count(capture.image.rgba);count(capture.nativeLighting?.nativePixels);count(capture.nativeLighting?.profileBytes);count(capture.snapshot.mask);count(capture.selectionMask);count(capture.protectionMask);count(capture.subjectMask);}
   if(includeRelight&&relightSession){const c=relightSession.sourceCapture;count(c.image.rgba);count(c.nativeLighting?.nativePixels);count(c.nativeLighting?.profileBytes);count(c.snapshot.mask);count(c.selectionMask);count(c.protectionMask);count(c.subjectMask);}
   count(reference?.rgba);count(lastSelection?.range.mask);
   if(includeRelight||pendingColorCapture)count(protection?.mask);
   for(const c of candidates){count(c.image.rgba);count(c.bytes);count(c.snapshot?.mask);bytes+=c.preview.length*2;}
-  bytes+=candidatePreview.retainedBytes;
+  bytes+=candidatePreview.retainedBytes+comparison.retainedBytes;
   for(const id of ['source-preview','subject-preview','mask-preview','detail-preview','history-preview'])bytes+=(el(id).getAttribute('src')?.length??0)*2;
   return bytes;
 }
@@ -641,7 +782,12 @@ function historyUi(){
   if(!record)historyDetail=false;
   el('history-layout').setAttribute('data-history-view',historyDetail?'detail':'list');
   el('history-detail-pane').style.display=record?'':'none';
-  el('pending-notice').style.display=pending.length?'block':'none';el('pending-summary').textContent=t('{0} 个未确认任务；请按原 ID 处理后再生成',pending.length);el('open-pending').disabled=busy;
+  // Only the reminder excludes the job already being followed. Its record
+  // still blocks resubmission and remains selectable for cancellation.
+  const unresolved=pending.length-(taskActive&&pending.some(job=>job.id===current?.id)?1:0);
+  el('pending-notice').style.display=unresolved?'block':'none';
+  el('pending-summary').textContent=t('{0} 个未确认任务；请按原 ID 处理后再生成',unresolved);
+  el('open-pending').disabled=busy;
   el('history-id').value=record?.id??'';
   const source=record?.snapshot as Snapshot|undefined;
   el('history-details').textContent=record?[t('任务类型：{0}',historyTaskType(record)),t('状态：{0}',`${historyState(record)} (${record.state})`),t('后端：{0} · {1}',record.backend==='gateway'?t('平台适配服务'):'ComfyUI',String(record.baseUrl??'http://localhost:8188')),t('时间：{0}',historyDate(record).join(' ')),t('来源文档：{0}{1}',source?.documentId??t('未保存'),` · ${historySource(record)}`),...(record.tracking==='detached'?[t('本地已停止跟踪；远端状态仍未知，可按原 ID 恢复')]:[])].join('\n'):t('请选择历史记录');
@@ -652,10 +798,11 @@ function historyUi(){
   if(lastHistoryFocus!==record?.id){el('history-detail-pane').scrollTop=0;lastHistoryFocus=record?.id;}
   if(el('view-history').style.display!=='none'&&(!narrow||historyDetail))historyPreview.show(record);
   el('next-pending').style.display=pending.length>1?'block':'none';el('next-pending').disabled=busy;
-  el('recover').disabled=busy||!record;el('load-history').disabled=busy||!record?.outputFile;el('repeat-history').disabled=busy||!record?.params;
+  el('recover').disabled=busy||!record||record.state==='not-submitted';el('load-history').disabled=busy||!record?.outputFile;el('repeat-history').disabled=busy||!record?.params;
   el('restore-history-selection').disabled=busy||!record||!historyRangeAvailable(record);
   if(record?.snapshot)el('history-details').textContent+='\n'+t(historySelectionScope(record)?'此历史保留原选区与保护区；仅本次会话的原文档可恢复。':'此历史未保存可恢复的原选区；参数与候选仍可读取。');
   el('cancel').disabled=busy?!taskActive:!record||!blocksGeneration(record);
+  el('cancel').style.display=el('cancel').disabled?'none':'block';
   el('cancel').textContent=t((busy||!record?client instanceof GatewayClient:record.backend==='gateway')?'停止后续候选':'取消本任务');
   el('history-cancel').disabled=busy||!record||!blocksGeneration(record);el('history-cancel').textContent=t(record?.backend==='gateway'?'停止后续候选':'取消本任务');
   const detachable=!!record&&record.state==='unknown'&&record.tracking!=='detached';
@@ -756,13 +903,14 @@ async function stopTracking(confirm=false){
     detachAcknowledgedId=undefined;record.tracking='detached';await store.save(record);await store.trace('task.detach',id);await refreshHistory(id);status(t('已停止此任务的本地跟踪；远端状态仍未知，原 ID 保留'));
   }finally{lock(false);}
 }
-async function addCandidate(record:JobRecord,bytes:Uint8Array){
+async function addCandidate(record:JobRecord,bytes:Uint8Array,savePrepared?:()=>Promise<void>){
   const candidate=await withImagePixels(async()=>{
   await store.trace('candidate.preview',record.id);
   const prepared=await preparePanelCandidate(record,bytes),{image,snapshot}=prepared;
   // All exported candidates, including standalone assets, declare sRGB explicitly.
   bytes=encodePng(image);
   const c:Candidate={...prepared,job:record,bytes,preview:await preview(image),snapshot:snapshot?.captureGeometry?{...snapshot,mask:new Uint8Array()}:snapshot};
+  await savePrepared?.();
   const previous=candidates.findIndex(candidate=>candidate.job.id===record.id);if(previous>=0)candidates.splice(previous,1);
   if(candidates.length===4)candidates.shift();candidates.push(c);
   if(c.lightingState==='reference-only'){const reason=diagnostic(c.lightingFailure,'lighting-extraction').reason;await store.trace(`${record.blend?'blend':'relight'}.extraction.failed.${reason??'local-validation'}`,record.id);}
@@ -778,37 +926,54 @@ async function renderCandidates(preferredId?:string):Promise<void> {
   candidatePreview.retain(candidates.map(candidate=>candidate.image));
   candidates.forEach((candidate,index)=>{
     option(list,String(index),t("候选 {0} · {1}×{2}",index+1,candidate.image.width,candidate.image.height));
-    el('candidates').appendChild(createCandidateCard(document,index,candidate.preview,()=>{list.value=String(index);void guarded(showSelected);},()=>busy));
+    el('candidates').appendChild(createCandidateCard(document,index,candidate.preview,()=>{resultNavigation.dismiss();list.value=String(index);void guarded(showSelected);},()=>busy));
   });
   const preferred=candidates.map(candidate=>candidate.job.id).lastIndexOf(preferredId??'');list.value=String(preferred>=0?preferred:Math.max(0,candidates.length-1));
-  if(candidates.length)await showSelected();else{el('detail-preview').removeAttribute('src');el('detail-preview').style.visibility='hidden';candidateUi();}
+  if(candidates.length)await showSelected();
+  else{
+    displayedCandidateId=failedPreviewId=undefined;
+    el('detail-preview').removeAttribute('src');el('detail-preview').style.visibility='hidden';
+    el('detail-frame').setAttribute('aria-busy','false');candidateUi();
+  }
 }
 async function showSelected(){
   const c=selected(),actualSize=zoomed,img=el('detail-preview'),frame=el('detail-frame');
+  displayedCandidateId=failedPreviewId=undefined;
   if(blendSelectedId!==c.job.id){invalidateBlendProcessing();blendSelectedId=c.job.id;blendView='composite';el('asset-preview-view').value='raw';blendStatus();}
   const request=++blendViewRevision,view=blendView;
   const assetComposite=['selection-v1','subject-v1'].includes((c.job.params as any)?.assetContext)&&el('asset-preview-view').value==='composite';
   candidateUi();renderDiagnostic();frame.setAttribute('aria-busy','true');img.style.visibility='hidden';
-  let image=c.image;
-  if(assetComposite){
-    image=await withImagePixels(()=>prepareAssetCompositePreview(c.job,c.bytes,name=>store.readBinary(name),retainedImageBytes(true)));
-    if(request!==blendViewRevision||candidates[Number(el('candidate-select').value)]!==c)return;
+  try{
+    let image=c.image;
+    if(assetComposite){
+      image=await withImagePixels(()=>prepareAssetCompositePreview(c.job,c.bytes,name=>store.readBinary(name),retainedImageBytes(true)));
+      if(request!==blendViewRevision||candidates[Number(el('candidate-select').value)]!==c)return;
+    }
+    if(c.job.blend&&view!=='composite'){
+      image=await withImagePixels(async()=>view==='source'?loadCandidateSource(c.job,name=>store.readBinary(name),retainedImageBytes(true)):decodeModelPng(await store.readBinary(historyOutputName(c.job)),String(c.job.template??'')));
+      if(request!==blendViewRevision||candidates[Number(el('candidate-select').value)]!==c||blendView!==view)return;
+      if(image.width!==c.image.width||image.height!==c.image.height)image=resize(image,c.image.width,c.image.height);
+    }
+    const display=(url:string)=>{
+      if(request!==blendViewRevision||candidates[Number(el('candidate-select').value)]!==c)return;
+      if(img.getAttribute('src')!==url)img.src=url;
+      img.style.width=actualSize?`${image.width}px`:'100%';img.style.height=actualSize?`${image.height}px`:'100%';
+      img.alt=el('candidate-caption').textContent;img.style.visibility='visible';
+      displayedCandidateId=c.job.id;updateResultActions(c);
+    };
+    // Source/reference rasters are short-lived display copies. Caching them by
+    // object identity would retain additional full raster buffers between views.
+    if(assetComposite||c.job.blend&&view!=='composite')display(await preview(image,actualSize?Math.max(image.width,image.height):1280));
+    else await candidatePreview.show(image,actualSize,display);
+  }catch(error){
+    if(request===blendViewRevision&&candidates[Number(el('candidate-select').value)]===c){
+      failedPreviewId=c.job.id;
+      updateResultActions(c);
+    }
+    throw error;
+  }finally{
+    if(request===blendViewRevision)frame.setAttribute('aria-busy','false');
   }
-  if(c.job.blend&&view!=='composite'){
-    image=await withImagePixels(async()=>view==='source'?loadCandidateSource(c.job,name=>store.readBinary(name),retainedImageBytes(true)):decodeModelPng(await store.readBinary(historyOutputName(c.job)),String(c.job.template??'')));
-    if(request!==blendViewRevision||candidates[Number(el('candidate-select').value)]!==c||blendView!==view)return;
-    if(image.width!==c.image.width||image.height!==c.image.height)image=resize(image,c.image.width,c.image.height);
-  }
-  const display=(url:string)=>{
-    if(request!==blendViewRevision)return;
-    if(img.getAttribute('src')!==url)img.src=url;
-    img.style.width=actualSize?`${image.width}px`:'100%';img.style.height=actualSize?`${image.height}px`:'100%';
-    img.alt=el('candidate-caption').textContent;img.style.visibility='visible';frame.setAttribute('aria-busy','false');
-  };
-  // Source/reference rasters are short-lived display copies. Caching them by
-  // object identity would retain additional full raster buffers between views.
-  if(assetComposite||c.job.blend&&view!=='composite')display(await preview(image,actualSize?Math.max(image.width,image.height):1280));
-  else await candidatePreview.show(image,actualSize,display);
 }
 function invalidateBlendProcessing():void {
   const pending=blendPending;
@@ -870,143 +1035,144 @@ async function navigateCompletedResult():Promise<void> {
 }
 async function saveReady(record:JobRecord,images:OutputFile[],operation=activeOperation) {
   if(operation){operation.stage='output';operation.taskId=record.id;}
-  record.state='downloading';record.outputs=images;
+  record.state='downloading';delete record.detail;record.outputs=images;
   try{
-    await store.trace('candidate.download',record.id);const bytes=await client.output(images[0]);await store.binary(`${record.id}-output.png`,bytes);record.outputFile=`${record.id}-output.png`;decodeModelPng(bytes,String(record.template??""));record.state='ready';if(record.relight)(record.relight as RelightTaskMetadata).result={jobId:record.id,outputFile:record.outputFile as string};await store.save(record);
+    await store.trace('candidate.download',record.id);
+    const bytes=await client.output(images[0]);
+    const outputFile=`${record.id}-output.png`;
+    await store.binary(outputFile,bytes);
+    record.outputFile=outputFile;
+    if(record.relight)(record.relight as RelightTaskMetadata).result={jobId:record.id,outputFile};
+    await store.save(record);
     if(((record.blend??record.relight) as BlendTaskMetadata|RelightTaskMetadata|undefined)?.outputKind==='lighting-layers'){if(operation)operation.stage='lighting-extraction';taskPhase(t('正在提取光影影响场…'));}
-    const candidate=await addCandidate(record,bytes);assertLightingComposite(candidate);
+    const candidate=await addCandidate(record,bytes,async()=>{
+      record.state='ready';await store.save(record);
+    });
+    assertLightingComposite(candidate);
   }
   catch(error){record.state='output-error';record.detail=error instanceof Error?error.message:String(error);await store.save(record);throw error;}
 }
 async function waitRecord(record:JobRecord,operation=activeOperation):Promise<boolean> {
   let steps:{value:number;max:number}|undefined;
-  function showSteps(){if(!steps)return;const percent=Math.round(steps.value/steps.max*100);taskPhase(t("推理 {0} / {1} 步 · {2}%",steps.value,steps.max,percent),percent);status(t("候选推理：{0} / {1} 步\n任务 {2}",steps.value,steps.max,record.id.slice(0,8)));}
+  function showSteps(){
+    if(!steps)return;
+    const percent=Math.round(steps.value/steps.max*100);
+    taskPhase(t("推理 {0} / {1} 步 · {2}%",steps.value,steps.max,percent),percent,record.id);
+  }
   const closeSocket=client.watch(record.clientId,record.id,(step,max)=>{if(stopBatch||!Number.isFinite(step)||!Number.isFinite(max)||max<=0||step<0||step>max)return;steps={value:step,max};showSteps();});
-  const start=Date.now();let unknownReads=0;
+  const gateway=client instanceof GatewayClient;
   try {
-    while(Date.now()-start<3600000) {
-      if(stopBatch){
-        taskPhase(t(client instanceof GatewayClient?'后续候选已停止；当前平台任务继续，完成后保留结果':"正在确认取消…"));
-        const result=await coordinator.cancel(record);
-        if(result.state==='ready'){await saveReady(record,result.images!,operation);status(t("任务已完成，候选已保留；后续候选停止"));return false;}
-        if(result.state==='cancelled'){status(t("本任务取消已确认；已有候选保留"));return false;}
-        if(result.state==='unknown')throw new DiagnosticError('pending-task','inference',t("取消未确认，原任务 ID 已保留；请继续恢复或取消，不要重复生成"));
-        if(result.state==='failed')throw new Error(result.detail||t("任务失败"));
-        status(t(client instanceof GatewayClient?'后续候选已停止；当前平台任务继续，完成后保留结果':"已发送指定任务取消，等待后端终态…"));await new Promise(r=>setTimeout(r,2000));continue;
-      }
-      try {
-        const result=await client.status(record.id);
-        if(result.state==='ready') {
-          taskPhase(t("推理完成，下载与保存候选…"),100);await saveReady(record,result.images!,operation);taskPhase(t("候选已保存"),100);status(t("候选已就绪，请预览后应用"));return true;
-        }
-        if(result.state==='failed'||result.state==='cancelled'){record.state=result.state;record.detail=result.detail;await store.save(record);throw new DiagnosticError(result.code??'unknown','inference',result.detail||t("任务已取消"));}
-        record.state=result.state;
+    const result=await coordinator.follow(record,{
+      stopped:()=>stopBatch,
+      progress:event=>{
         updateHistoryRecord(record);
-        if(result.state==='unknown') {if(++unknownReads>=15)throw new DiagnosticError('pending-task','inference',t("未确认任务状态，已保留 ID；请使用“恢复任务”，不要重复提交"));}
-        else unknownReads=0;
-        if(result.state==='running'&&steps)showSteps();else{const phase=result.state==='running'?t(client instanceof GatewayClient?'平台生成中（无步数进度）':"模型加载／推理中，等待步数"):result.state==='queued'?t("已排队，等待执行"):t("按原 ID 查询任务");taskPhase(phase);status(`${phase} · ${record.id.slice(0,8)}`);}
-      }catch(error){
-        if(record.state==='output-error')throw error;
-        if(record.state==='failed'||record.state==='cancelled'||unknownReads>=15)throw error;
-        if(++unknownReads>=15){record.state='unknown';throw new DiagnosticError('pending-task','inference',t('连续无法确认任务状态，已保留 ID；请按原 ID 重试恢复，或明确停止本地跟踪'));}
-        taskPhase(t("连接中断，按原 ID 恢复…"));status(t("连接中断，正在按原 ID 恢复：{0}",record.id.slice(0,8)));
+        const stopping=gateway?t('后续候选已停止；当前平台任务继续，完成后保留结果'):t('已发送指定任务取消，等待后端终态…');
+        if(event==='cancelling'||event==='stopping'){
+          taskPhase(!gateway&&event==='cancelling'?t('正在确认取消…'):stopping,0,record.id);return;
+        }
+        if(event==='disconnected'){
+          taskPhase(t('连接中断，按原 ID 恢复…'),0,record.id);return;
+        }
+        if(event==='running'&&steps){showSteps();return;}
+        const phase=event==='running'?t(gateway?'平台生成中（无步数进度）':'模型加载／推理中，等待步数'):
+          event==='queued'?t('已排队，等待执行'):t('按原 ID 查询任务');
+        taskPhase(phase,0,record.id);
       }
-      await new Promise(r=>setTimeout(r,2000));
+    });
+    if(result.state==='ready'){
+      taskPhase(t('推理完成，下载与保存候选…'),100);
+      await saveReady(record,result.images!,operation);
+      if(stopBatch){status(t('任务已完成，候选已保留；后续候选停止'));return false;}
+      taskPhase(t('候选已保存'),100);status(t('候选已就绪，请预览后应用'));return true;
     }
-    record.state='unknown';throw new DiagnosticError('pending-task','inference',t("等待已超时；任务保留，请按 ID 恢复"));
-  } finally {closeSocket();await store.save(record);await refreshHistory(record.id);}
+    if(result.state==='cancelled'&&stopBatch){status(t('本任务取消已确认；已有候选保留'));return false;}
+    throw new DiagnosticError(result.code??(result.state==='cancelled'?'cancelled':'unknown'),'inference',
+      result.detail||t(result.state==='cancelled'?'任务已取消':result.code==='resource-exhausted'?'后端报告内存不足':'任务失败'));
+  }finally{
+    closeSocket();
+    await store.save(record);
+    await refreshHistory(record.id);
+  }
+}
+function readBatchDraft(frozenRelight?:FrozenRelightSubmission):BatchDraft{
+  const plan=activePlan(frozenRelight),asset=plan.kind==='asset';
+  return {
+    settings,workspace:frozenRelight?'cosplay':workspace,plan,frozenRelight,
+    userPrompt:frozenRelight?frozenRelight.scene.supplement:plan.mode==='remove'?'':el('prompt').value,
+    usage:el('usage').value,destination:frozenRelight?'selection':el('destination').value,
+    assetPreset:asset?el('asset-preset').value:undefined,reference:asset?undefined:reference,
+    count:Number(el('count').value),steps:Number(el('steps').value),resolution:Number(el('resolution').value),
+    margin:captureMargin(),depth:outputDepth(),
+    baseSeed:el('lock-seed').checked?Number(el('seed').value):Math.floor(Math.random()*2**31)
+  };
 }
 async function generate(frozenRelight?:FrozenRelightSubmission,onRelightJob?:(id:string)=>void) {
   if(!frozenRelight&&el('mode').value==='relight'){await openRelightWorkbench();return;}
   if(busy){if(frozenRelight)throw new Error(t('已有任务正在进行，请等待完成后再生成或应用；可以继续编辑布光'));return;}
   if(!settingsReady)throw new Error(t("设置尚未加载或配置损坏，请保存或导入有效配置"));
   if(connectionSignature(draftSettings())!==connectionSignature(settings))throw new Error(t('后端配置已改变，请先保存并检查连接'));
-  const expectedDocumentId=frozenRelight?.capture.snapshot.documentId??activeDocumentId();
+  const draft=readBatchDraft(frozenRelight),{plan,count,depth}=draft;
+  const expectedDocumentId=frozenRelight?.capture.snapshot.documentId??(plan.target==='none'?undefined:activeDocumentId());
+  const verify=!frozenRelight&&expectedDocumentId!==undefined?adapter.guardRequestedCapture(expectedDocumentId):undefined;
+  const protectedArea=protection,transport=client,owner=coordinator;
   const operation=activeOperation,navigationIntent=resultNavigation.begin(),completedIds:string[]=[],batchIds:string[]=[];
   stopBatch=false;
   el('diagnostic-box').style.display='none';
   startTask();
   lock(true);
   try {
-  await store.trace('generate.start');
-  const pending=(await store.history()).find(blocksGeneration);
-  if(pending){await refreshHistory(pending.id);historyDetail=true;views.show('history');pendingDetailReveal=true;throw new DiagnosticError('pending-task','inference',t('任务 {0} 尚未确认，请在历史中按原 ID 恢复或取消',pending.id));}
-  const mode=frozenRelight?'relight':el('mode').value,userPrompt=frozenRelight?frozenRelight.scene.supplement:mode==='remove'?'':el('prompt').value,destination=frozenRelight?'selection':el('destination').value,usage=el('usage').value;
-  const context=frozenRelight?undefined:assetContext(),asset=assetMode(mode),behavior=asset?{guide:!!context,preserveAlpha:false,alignSubject:false,matchColor:false}:editBehavior(mode,{guide:!!el('guide').checked,preserveAlpha:!!el('preserve-alpha').checked,alignSubject:frozenRelight?false:!!el('align-subject').checked,matchColor:frozenRelight?false:!!el('match-color').checked},settings.backend??'comfyui'),guide=behavior.guide;
-  let request=intent(frozenRelight?'cosplay':workspace,mode,frozenRelight?'Structured relighting':userPrompt,!asset&&!!reference,guide,usage,client instanceof GatewayClient?'semantic':'images',false,context);
-  const placement=frozenRelight?undefined:assetPlacement();
-  if(asset)request.prompt+=el('asset-preset').value==='atmosphere'?' 素材类型：光效与氛围，保留柔和渐变和自然半透明。':' 素材类型：物体与粒子，保留独立物体轮廓和自然边缘。';
-  const depth=outputDepth(),blendKind=mode==='blend'?el('blend-output-kind').value as RelightOutputKind:undefined;const count=Number(el('count').value),steps=Number(el('steps').value),resolution=Number(el('resolution').value),margin=captureMargin();
-  let baseSeed=el('lock-seed').checked?Number(el('seed').value):Math.floor(Math.random()*2**31),seedSupported=true;
-  if(!Number.isInteger(count)||count<1||count>4)throw new Error(t("候选数量须为 1–4"));
-  if(!(client instanceof GatewayClient))buildGraph({requestId:uuid(),prompt:request.prompt,seed:baseSeed+count-1,steps,resolution,models:settings.models,outputDepth:outputDepth()});
-  if(request.kind==='edit'&&destination!=='selection')throw new Error(t("编辑补丁需要捕获来源选区"));
-  const captureTarget=request.kind==='edit'||!!context||request.kind==='t2i'&&destination==='selection';
-  if(captureTarget&&expectedDocumentId===undefined)throw new Error(t("请先打开 Photoshop 文档并建立选区"));
-    if(operation)operation.stage='environment';const checking=t(client instanceof GatewayClient?'检查平台服务与模型能力…':"检查节点与本机模型…");taskPhase(checking);status(checking);await checkBackend(client,{...settings,outputDepth:depth});
-    if(client instanceof GatewayClient){const chosenModel=client.model,model=client.capabilities!.models.find(m=>m.id===chosenModel)!;if(!model.operations.includes(request.kind))throw new Error(t('此平台模型不支持当前模式'));seedSupported=model.seedMax!==0;if(!seedSupported)baseSeed=0;else if(!Number.isSafeInteger(baseSeed)||baseSeed<0||baseSeed+count-1>model.seedMax)throw new Error(t('平台种子超出范围，请减小种子或候选数量'));}
-    let relightCaps:RelightCapabilities|undefined,relightConflictResolution:'structured-lighting'|undefined;
-    if(frozenRelight){
-      const chosenModel=client instanceof GatewayClient?client.model:undefined;
-      const model=client instanceof GatewayClient?client.capabilities!.models.find(m=>m.id===chosenModel)!:undefined;
-      relightCaps={provider:client instanceof GatewayClient?client.capabilities!.provider:'comfyui',model:client instanceof GatewayClient?client.model:settings.models.unet,edit:!model||model.operations.includes('edit'),maxInputImages:model?.maxInputImages??3,maskMode:guide?(client instanceof GatewayClient&&client.capabilities!.provider==='openai'?'native':'guide'):'none',seed:seedSupported};
-      const compilation=compileRelightScene(frozenRelight.scene,relightCaps);relightWorkbench?.setWarnings(compilation.warnings);
-      if(compilation.warnings.some(w=>/Resolve this conflict/.test(w))){if(!relightWorkbench?.conflictAcknowledged)throw new Error(t('布光与补充描述存在冲突，请修改或明确确认后生成'));relightConflictResolution='structured-lighting';}
-      const compiledPrompt=(relightConflictResolution?'Where additional instructions conflict, follow the structured lighting settings below. Preserve the additional instructions verbatim for nonconflicting details.\n':'')+compilation.prompt;
-      request=intent('cosplay','relight',compiledPrompt,!!reference,guide,usage,client instanceof GatewayClient?'semantic':'images',true);
-      adapter.assertSourceCurrent(frozenRelight.capture.snapshot);
+    await store.trace('generate.start');
+    const pending=(await store.history()).find(blocksGeneration);
+    if(pending){
+      await refreshHistory(pending.id);historyDetail=true;views.show('history');pendingDetailReveal=true;
+      throw new DiagnosticError('pending-task','inference',t('任务 {0} 尚未确认，请在历史中按原 ID 恢复或取消',pending.id));
     }
-    // Always recapture at submission; a thumbnail saved earlier is not a fresh document state.
     if(stopBatch){clearCapturePreview();return;}
-    if(operation)operation.stage='capture';if(!frozenRelight){if(captureTarget)await captureArea(expectedDocumentId);else clearCapturePreview();}
-    const captured=frozenRelight?.capture??capture,ref=asset?undefined:reference,hasInputs=request.kind==='edit'||!!context;
-    if(blendKind==='lighting-layers')assertBlendLightingCapture(captured!);
+    const request=validateDraft(draft);
+    if(plan.target!=='none'&&expectedDocumentId===undefined)throw new Error(t('请先打开 Photoshop 文档并建立选区'));
+    if(operation)operation.stage='environment';
+    const checking=t(transport instanceof GatewayClient?'检查平台服务与模型能力…':'检查节点与本机模型…');
+    taskPhase(checking);
+    await checkBackend(transport,{...draft.settings,outputDepth:depth});
+    if(stopBatch){clearCapturePreview();return;}
+    const gateway=transport instanceof GatewayClient?{model:transport.model,capabilities:transport.capabilities!}:undefined;
+    const {batch,seed}=resolveBatch(draft,request,gateway,warnings=>{
+      relightWorkbench?.setWarnings(warnings);
+      return !!relightWorkbench?.conflictAcknowledged;
+    });
+    // A thumbnail is never a substitute for a new capture. Revalidate the
+    // requested target after potentially slow history and backend checks.
+    if(operation)operation.stage='capture';
+    if(frozenRelight)adapter.assertSourceCurrent(frozenRelight.capture.snapshot);
+    else if(plan.target!=='none')activeBatchCapture=await captureArea(expectedDocumentId,true,protectedArea,undefined,plan,draft,verify);
+    else clearCapturePreview();
+    const captured=frozenRelight?.capture??activeBatchCapture;
+    batch.captured=captured;
+    if(plan.captureOptions.blendOutput==='lighting-layers')assertBlendLightingCapture(captured!);
+    function guard(){
+      if(stopBatch)throw new DiagnosticError('cancelled','inference',t('已停止，尚未提交此候选'));
+      if(transport!==client||owner!==coordinator)throw new DiagnosticError('pending-backend','inference',t('后端配置已改变，请先保存并检查连接'));
+      if(captured)adapter.assertSubmissionSource(captured,!frozenRelight);
+    }
     for(let index=0;index<count&&!stopBatch;index++) {
-      batchPosition=t("候选 {0} / {1} · ",index+1,count);taskPhase(t("准备与上传输入…"));status(t("上传候选 {0} / {1} 的输入…",index+1,count));const id=uuid(),clientId=uuid();
-      const seed=seedSupported?baseSeed+index:0;
-      const snapshot=captured?.snapshot;
-      let source:string|undefined,guideName:string|undefined,referenceName:string|undefined,modelSize:{width:number;height:number}|undefined,generationRequest:GenerationRequest|undefined;
-      if(client instanceof GatewayClient){
-        const size=hasInputs?makeMapping(snapshot!.bounds,resolution):{width:resolution,height:resolution};
-        try{generationRequest=validateGeneration({model:client.model,kind:request.kind,mode,prompt:request.prompt,seed,width:size.width,height:size.height,outputDepth:depth,...(context?{assetContext:context}:{}),...(hasInputs?{source:`${id}-source.png`,...(guide?{guide:`${id}-guide.png`}:{}),...(ref||placement?{reference:`${id}-reference.png`}:{})}:{})},client.capabilities!);}
-        catch(error){if(context&&!client.capabilities!.models.find(model=>model.id===(client as GatewayClient).model)?.assetContexts?.includes(context))throw new DiagnosticError('unsupported','environment',t('此平台模型不支持参考当前图片与选区生成透明素材；请明确选择仅文字素材或更换模型'));throw error;}
-      }
-      const blendMetadata=blendKind?blendTaskMetadata(captured!,id,blendKind):undefined;
-      if(snapshot&&(context||snapshot.edgeBlend||snapshot.captureGeometry?.kind==='edit-analysis'||snapshot.captureGeometry?.kind==='blend-analysis')){
-        const mapping=makeMapping(snapshot.bounds,resolution);
-        (context?preflightSelectionAssetCandidate:snapshot.edgeBlend?preflightEdgeBlendCandidate:preflightEditAnalysisCandidate)({id,clientId,state:'created',createdAt:new Date().toISOString(),graph:{},snapshot,...(blendMetadata?{blend:blendMetadata}:{}),template:generationRequest?GATEWAY_TEMPLATE:templateForDepth(depth),params:{mode,outputKind:request.kind,...(snapshot.edgeBlend?{edgeBlend:snapshot.edgeBlend.radius}:{}),...(context?{assetContext:context}:{}),...(placement?{assetPlacement:placement}:{}),modelSize:{width:mapping.width,height:mapping.height}}},retainedImageBytes(true));
-      }
-      if(snapshot){
-        await store.binary(`${id}-mask.bin`,snapshot.mask);await store.binary(`${id}-source.png`,encodePng(captured!.image));
-        if(snapshot.lightingColor){const native=captured!.nativeLighting;if(!native)throw new Error('原 ICC 光影缓存缺失');validateNativeLightingSource(native,snapshot.lightingColor);await store.binary(`${id}-lighting-source.bin`,encodeNativePixels(native));await store.binary(`${id}-lighting-profile.bin`,native.profileBytes);}
-        {
-          const raw=captured!.subjectMask??captured!.selectionMask;
-          if(!raw)throw new Error(t('背景历史的蒙版数据缺失或损坏，无法安全重建候选；原始输出已保留'));
-          await store.binary(`${id}-subject-mask.bin`,raw);await store.binary(`${id}-protection-mask.bin`,captured!.protectionMask);
-        }
-      }
-      if(hasInputs) {
-        if(frozenRelight||context||blendMetadata||snapshot?.edgeBlend)adapter.assertSourceCurrent(snapshot!);
-        const mapping=makeMapping(snapshot!.bounds,resolution);
-        modelSize={width:mapping.width,height:mapping.height};
-        const image=resize(captured!.image,mapping.width,mapping.height);
-        source=await client.upload(encodePng(editModelInput(mode,image)),`${id}-source.png`);
-        if(guide){const gray=context?resampleGray(placement?captured!.selectionMask:snapshot!.mask,snapshot!.bounds.right-snapshot!.bounds.left,snapshot!.bounds.bottom-snapshot!.bounds.top,mapping.width,mapping.height):snapshot!.captureGeometry?downsampleSnapshotMask(snapshot!,captured!.image.width,captured!.image.height):snapshot!.mask;const mask=context?maskRaster(gray,mapping.width,mapping.height):resize(maskRaster(gray,captured!.image.width,captured!.image.height),mapping.width,mapping.height);guideName=await client.upload(encodePng(mask),`${id}-guide.png`);}
-        if(placement)referenceName=await client.upload(encodePng(maskRaster(resampleGray(snapshot!.mask,snapshot!.bounds.right-snapshot!.bounds.left,snapshot!.bounds.bottom-snapshot!.bounds.top,mapping.width,mapping.height),mapping.width,mapping.height)),`${id}-reference.png`);
-        if(ref){const refMap=makeMapping({left:0,top:0,right:ref.width,bottom:ref.height},resolution);referenceName=await client.upload(encodePng(resize(ref,refMap.width,refMap.height)),`${id}-reference.png`);}
-      }
-      if(stopBatch)break;
-      if(context||blendMetadata||snapshot?.edgeBlend)adapter.assertSourceCurrent(snapshot!);
-      const graph=client instanceof GatewayClient?{}:buildGraph({requestId:id,prompt:request.prompt,seed,steps,resolution,source,guide:guideName,reference:referenceName,models:settings.models,outputDepth:outputDepth()});
-      const {mask:ignored,...metadata}=snapshot??{mask:undefined};
-      current={id,clientId,baseUrl:settings.baseUrl,state:'created',createdAt:new Date().toISOString(),graph,...(generationRequest?{backend:'gateway' as const,request:generationRequest}:{}),userPrompt,params:{workspace,mode,steps,resolution,seed,outputDepth:depth,guide,margin,usage,destination,outputKind:request.kind,...(snapshot?.edgeBlend?{edgeBlend:snapshot.edgeBlend.radius}:{}),...(context?{assetContext:context}:{}),...(placement?{assetPlacement:placement}:{}),...(asset?{assetPreset:el('asset-preset').value}:{}),modelSize,preserveAlpha:behavior.preserveAlpha,alignSubject:behavior.alignSubject,matchColor:behavior.matchColor},snapshot:snapshot?metadata:undefined,template:generationRequest?GATEWAY_TEMPLATE:templateForDepth(depth),...(generationRequest?{providerModel:generationRequest.model}:{models:{...settings.models}})};
-      if(captured?.documentName)current.sourceName=captured.documentName;
-      if(snapshot)current.selectionRange={version:'native-v1',scope:frozenRelight?.scope??'selection'};
-      if(referenceName&&ref?.colorReason==='assumed-srgb')(current.params as any).referenceColorReason='assumed-srgb';
-      if(blendMetadata)current.blend=blendMetadata;
-      if(frozenRelight&&relightCaps){current.relight={...relightTaskMetadata(frozenRelight,id,relightCaps,modelSize!,depth,seed),...(relightConflictResolution?{conflictResolution:relightConflictResolution}:{})};onRelightJob?.(id);}
-      batchIds.push(id);if(operation){operation.stage='inference';operation.taskId=id;}await store.trace('task.submit',id);await coordinator.submit(current);await refreshHistory(id);await store.trace('task.wait',id);
-      if(current.state==='failed')throw new Error(current.detail);
+      const id=uuid();
+      batchPosition=t('候选 {0} / {1} · ',index+1,count);
+      taskPhase(t('准备与上传输入…'));
+      if(operation){operation.stage='inference';operation.taskId=id;}
+      const {record,files}=await prepareSubmission(batch,{
+        id,clientId:uuid(),seed:seed(index),retainedBytes:retainedImageBytes(true),
+        guard,upload:(bytes,name)=>transport.upload(bytes,name)
+      });
+      guard();
+      await store.stageInputs(record,files);
+      current=record;
+      batchIds.push(id);
+      await store.trace('task.submit',id);
+      guard();
+      await owner.submit(current,guard);
+      if(frozenRelight)onRelightJob?.(id);
+      await refreshHistory(id);
+      await store.trace('task.wait',id);
       if(!await waitRecord(current,operation))break;
       completedIds.push(id);
       if(index===count-1)taskSucceeded=true;
@@ -1014,13 +1180,13 @@ async function generate(frozenRelight?:FrozenRelightSubmission,onRelightJob?:(id
     // A normal return also covers cancellation before POST or after a saved
     // late result. Only a completed, uncancelled batch supersedes task feedback.
     if(operation&&completedIds.length===count&&!stopBatch)operation.successfulTaskId=completedIds[completedIds.length-1];
-  }catch(error){status(error instanceof Error?error.message:String(error));throw error;}finally{endTask();try{await refreshHistory();}finally{lock(false);const valid=completedIds.filter(id=>!candidates.find(c=>c.job.id===id)?.warning),saved=batchIds.filter(id=>candidates.some(c=>c.job.id===id));if(taskSucceeded&&valid.length)resultNavigation.complete(navigationIntent,valid);el('view-ready-results').style.display=(!taskSucceeded||!valid.length)&&saved.length?'block':'none';queueResultNavigation();}}
+  }catch(error){if(stopBatch&&error instanceof DiagnosticError&&error.code==='cancelled'){status(error.message);return;}status(error instanceof Error?error.message:String(error));throw error;}finally{activeBatchCapture=undefined;endTask();try{await refreshHistory();}finally{lock(false);const valid=completedIds.filter(id=>!candidates.find(c=>c.job.id===id)?.warning),saved=batchIds.filter(id=>candidates.some(c=>c.job.id===id));if(taskSucceeded&&valid.length)resultNavigation.complete(navigationIntent,valid);el('view-ready-results').style.display=(!taskSucceeded||!valid.length)&&saved.length?'block':'none';queueResultNavigation();}}
 }
 async function recover(){
   if(busy)return;const id=historyTable.selectedId;detachAcknowledgedId=undefined;stopBatch=false;startTask();lock(true);
   const operation=activeOperation,navigationIntent=resultNavigation.begin();
   try {const records=await store.history();current=records.find(r=>r.id===id);
-  if(!current)throw new Error(t("没有可恢复的任务"));
+  if(!current||current.state==="not-submitted")throw new Error(t("没有可恢复的任务"));
   assertBackend(current);if(operation)operation.taskId=current.id;if(current.tracking==='detached'){delete current.tracking;await store.save(current);await refreshHistory(id);}if(settings.platform&&client instanceof GatewayClient){const ready=await connectDraft(settings) as GatewayClient;client.token=ready.token;}const completed=await waitRecord(current,operation);taskSucceeded=completed;if(operation&&completed)operation.successfulTaskId=current.id;}catch(error){status(error instanceof Error?error.message:String(error));throw error;}finally{endTask();try{await refreshHistory(id);}finally{lock(false);if(taskSucceeded&&id)resultNavigation.complete(navigationIntent,[id]);queueResultNavigation();}}
 }
 async function cancelSelected(){
@@ -1034,6 +1200,7 @@ async function cancelSelected(){
   }finally{try{await refreshHistory(id);}finally{lock(false);}}
 }
 async function apply(jobId?:string,checkOnly=false){
+  if(!jobId&&(!displayedCandidateId||displayedCandidateId!==selected().job.id))return;
   if(busy){if(jobId)throw new Error(t('已有任务正在进行，请等待完成后再生成或应用；可以继续编辑布光'));return;}
   lock(true);const started=Date.now();
   try{
@@ -1043,8 +1210,7 @@ async function apply(jobId?:string,checkOnly=false){
     if(!c.snapshot)throw new Error(t('此候选没有来源选区，请使用新文档查看'));
     if(jobId&&relightSession&&(c.job.relight as RelightTaskMetadata|undefined)?.scene.source.snapshotId!==relightSession.editor.snapshot().source.snapshotId)throw new DiagnosticError('source-changed','apply',t('此结果属于旧来源快照，仅可查看或导出；请对当前来源重新生成'));
     await withImagePixels(async()=>{
-      // Do not retain a full native plane in bounded candidate previews.
-      capture=undefined;const retained=retainedImageBytes(true),snapshot=await loadCandidateSnapshot(c.job,name=>store.readBinary(name),retained);
+      const retained=retainedImageBytes(true),snapshot=await loadCandidateSnapshot(c.job,name=>store.readBinary(name),retained);
       if(adapter.sourceAvailability(snapshot)==='unavailable')assertCandidateSource(c);
       try{await adapter.verifyCandidateSource(snapshot,{retainedBytes:retained+snapshot.mask.byteLength,onProgress:(done,total)=>taskPhase(t('核对原生来源像素 {0} / {1}',done,total),Math.round(done/total*100))});}
       catch(error){if(error instanceof DiagnosticError||diagnostic(error,'apply').code==='image-budget')throw error;throw new DiagnosticError('source-changed','apply',errorText(error instanceof Error?error.message:String(error)));}
@@ -1055,15 +1221,13 @@ async function apply(jobId?:string,checkOnly=false){
     if(c.outputKind==='lighting-layers'){
       layerId=await withImagePixels(async()=>{
         const blend=c.job.blend!==undefined;
-        if(blend)capture=undefined;
-        else if(!c.snapshot!.lightingColor){const bounds=c.snapshot!.bounds;planRelightMemory(bounds.right-bounds.left,bounds.bottom-bounds.top,c.snapshot!.nativeDepth??8,undefined,retainedImageBytes());}
+        if(!blend&&!c.snapshot!.lightingColor){const bounds=c.snapshot!.bounds;planRelightMemory(bounds.right-bounds.left,bounds.bottom-bounds.top,c.snapshot!.nativeDepth??8,undefined,retainedImageBytes());}
         taskPhase(t('正在提取光影影响场…'));
         const prepared=await prepareLightingLayerApplication(c.job,await store.readBinary(historyOutputName(c.job)),name=>store.readBinary(name),undefined,blend||c.snapshot!.lightingColor?retainedImageBytes(true):0,adapter.lightingColor);
         return adapter.applyRelightLayers(prepared.snapshot,prepared.fields,t('PS-AI 光影层 {0}',c.job.id.slice(0,8)),{...(blend||c.snapshot!.lightingColor?{retainedBytes:retainedImageBytes(true)+prepared.source.rgba.byteLength+prepared.mask.byteLength}:{}),onProgress:(done,total)=>taskPhase(t('写入光影层 {0} / {1}',done,total),Math.round(done/total*100))});
       });
     }else if(['selection-v1','subject-v1'].includes((c.job.params as any)?.assetContext)){
       layerId=await withImagePixels(async()=>{
-        capture=undefined;
         const prepared=await prepareSelectionAssetApplication(c.job,await store.readBinary(historyOutputName(c.job)),name=>store.readBinary(name),retainedImageBytes(true)),name=`PS-AI ${c.job.id.slice(0,8)}`;
         return prepared.snapshot.captureGeometry?.kind==='edit-analysis'
           ?adapter.applyEditAnalysis(prepared.snapshot,prepared.image,name,{preserveAlpha:false,assetContext:prepared.assetContext,retainedBytes:retainedImageBytes(true),onProgress:(done,total)=>taskPhase(t('写入原尺寸结果 {0} / {1}',done,total),Math.round(done/total*100))})
@@ -1071,16 +1235,12 @@ async function apply(jobId?:string,checkOnly=false){
       });
     }else if(c.snapshot.captureGeometry?.kind==='edit-analysis'||c.snapshot.captureGeometry?.kind==='blend-analysis'){
       layerId=await withImagePixels(async()=>{
-        // Every new task recaptures. Release this ordinary capture before loading
-        // exact historical planes; range recovery and saved protection survive.
-        capture=undefined;
         const prepared=await prepareEditAnalysisApplication(c.job,await store.readBinary(historyOutputName(c.job)),name=>store.readBinary(name),retainedImageBytes(true));
         const name=c.job.relight?t('PS-AI 光影重塑 · 完整结果 {0}',c.job.id.slice(0,8)):`PS-AI ${c.job.id.slice(0,8)}`;
         return adapter.applyEditAnalysis(prepared.snapshot,prepared.image,name,{preserveAlpha:prepared.preserveAlpha,subjectMask:prepared.subjectMask,protectionMask:prepared.protectionMask,retainedBytes:retainedImageBytes(true),onProgress:(done,total)=>taskPhase(t('写入原尺寸结果 {0} / {1}',done,total),Math.round(done/total*100))});
       });
     }else if(c.snapshot.edgeBlend){
       layerId=await withImagePixels(async()=>{
-        capture=undefined;
         const prepared=await preparePanelCandidate(c.job,await store.readBinary(historyOutputName(c.job)));
         if(prepared.warning)throw new Error(prepared.warning);
         const params=c.job.params as any,behavior=editBehavior(params.mode,params,c.job.backend??'comfyui');
@@ -1100,14 +1260,35 @@ function on(id:string,action:()=>Promise<void>){el(id).addEventListener('click',
   // Ignore already queued clicks after a control is locked. A skipped action
   // must not create a feedback owner or clear an earlier diagnostic.
   if(el(id).disabled)return;
-  const stage:Stage=['apply','new-document','opacity'].includes(id)?'apply':['capture','restore-selection','restore-history-selection','repeat-history','protect','reference','open-relight','relight-reuse-history','diagnostic-primary'].includes(id)?'capture':['scan-models','setup-check'].includes(id)?'environment':['recover','generate','setup-example','cancel','history-cancel'].includes(id)?'inference':['load-history','export','export-ai-reference','zoom'].includes(id)?'output':'connection';
-  const page:PanelPage=['connect','scan-models','save-settings','import-settings','export-settings','setup-connect','setup-check','setup-example','save-key','clear-key','stop-relay'].includes(id)?'settings':['recover','load-history','restore-history-selection','repeat-history','history-cancel','clear-history','confirm-clear-history','retry-history-cleanup'].includes(id)?'history':['generate','capture','restore-selection','protect','reference','open-relight','relight-reuse-history'].includes(id)?'create':views.current;
+  const stage:Stage=['apply','new-document','opacity'].includes(id)?'apply':['capture','layer-selection','restore-selection','restore-history-selection','repeat-history','protect','reference','open-relight','relight-reuse-history','diagnostic-primary'].includes(id)?'capture':['scan-models','setup-check'].includes(id)?'environment':['recover','generate','setup-example','cancel','history-cancel'].includes(id)?'inference':(['load-history','export','export-ai-reference','zoom','previous-result','next-result'].includes(id)||id.startsWith('compare-'))?'output':'connection';
+  const page:PanelPage=['connect','scan-models','save-settings','import-settings','export-settings','setup-connect','setup-check','setup-example','save-key','clear-key','stop-relay'].includes(id)?'settings':['recover','load-history','restore-history-selection','repeat-history','history-cancel','clear-history','confirm-clear-history','retry-history-cleanup'].includes(id)?'history':['generate','capture','layer-selection','restore-selection','protect','reference','open-relight','relight-reuse-history'].includes(id)?'create':views.current;
+  if(page==='results')resultNavigation.dismiss();
   if(id==='connect')views.show('settings');
   void guarded(()=>action(),{feature:id==='diagnostic-primary'&&el(id).getAttribute('data-color-recovery')?'recover-color':id,page,stage});
 });}
-const foldLabels:Record<string,string>={settings:'模型与连接',reference:'参考图（可选）',advanced:'进阶参数',diagnostics:'宿主诊断',privacy:'文件授权与隐私'};
-function fold(name:string,open:boolean){el(`${name}-body`).style.display=open?'block':'none';el(`toggle-${name}`).textContent=t(foldLabels[name])+(open?' ▾':' ▸');el(`toggle-${name}`).setAttribute('aria-expanded',String(open));}
-for(const name of Object.keys(foldLabels)){fold(name,false);on(`toggle-${name}`,async()=>fold(name,el(`${name}-body`).style.display==='none'));}
+function changeMode(){
+  invalidateCapture();inputUi();
+  if(el('mode').value==='reference'){
+    fold('reference',true);el('guide').checked=false;workflowUi();
+    status(t('角色参考默认使用原图 + 参考图；范围辅助可能影响颜色，请按需试验'));
+  }
+}
+const editor=new EditorControls(el,value=>{
+  if(busy||sourceCaptures>0||el('mode').value===value)return;
+  el('mode').value=value;changeMode();
+},workflowUi);
+const foldLabels:Record<string,string>={presets:'人像与风光预设',edges:'边缘融合',settings:'模型与连接',reference:'参考图（可选）',advanced:'进阶参数',diagnostics:'宿主诊断',privacy:'文件授权与隐私'};
+function fold(name:string,open:boolean){
+  if(editTool(name)){editor.showTool(name,open,!!reference);return;}
+  el(`${name}-body`).style.display=open?'block':'none';el(`toggle-${name}`).textContent=t(foldLabels[name])+(open?' ▾':' ▸');el(`toggle-${name}`).setAttribute('aria-expanded',String(open));}
+for(const name of Object.keys(foldLabels)){
+  fold(name,false);
+  on(`toggle-${name}`,async()=>{
+    const open=el(`${name}-body`).style.display==='none';
+    fold(name,open);
+    if(open&&(editTool(name)||name==='advanced'))editor.revealSection('toggle-'+name,name+'-body');
+  });
+}
 const legacyAccess=el('legacy-source-access'),legacyHelp=el('forget-source-access').nextElementSibling;
 for(const node of [el('remember-source-access'),el('forget-source-access'),legacyHelp,el('source-access-status')])legacyAccess.appendChild(node);
 legacyHelp.style.display='none';
@@ -1137,18 +1318,25 @@ on('clear-key',()=>configure(async()=>{const id=el('backend-kind').value;if(!isP
 on('stop-relay',()=>configure(async()=>{const id=el('backend-kind').value;if(isPlatform(id)){await relay.stop(id);relayTokens.clear();connection('未连接');status(t('本地服务正在停止；未完成任务会保留，连接平台可重新启动'));}}));
 on('import-settings',()=>configure(async()=>{const file=await uxp.storage.localFileSystem.getFileForOpening({types:['json']});if(file)await saveSettings(JSON.parse(await file.read()));}));
 on('export-settings',()=>configure(async()=>{if(!settingsReady)throw new Error(t("请先保存有效配置"));const file=await uxp.storage.localFileSystem.getFileForSaving('ps-ai-settings.json',{types:['json']});if(file)await file.write(JSON.stringify(settings,null,2));}));
-for(const w of ['local','cosplay','t2i'] as Workspace[])on(`tab-${w}`,async()=>{if(!busy)setWorkspace(w);});
+// Photoshop may omit change notifications for operations made in a modal scope.
+el('nav-create').addEventListener('click',refreshVisiblePanel);
+for(const w of ['local','cosplay','t2i'] as Workspace[])on(`tab-${w}`,async()=>{
+  if(busy||sourceCaptures)return;
+  // Re-selecting a visible task keeps the draft. A retired value left by an
+  // older control still needs the group's current default and selection state.
+  if(w!==workspace||!modes[w].some(([id])=>id===el('mode').value))setWorkspace(w);
+});
 on('connect',()=>configure(async()=>{connection('待检查');const next=draftSettings();await checkBackend(backendClient(next),next);await saveSettings(next);connection('已连接');status(t(next.backend==='gateway'?'平台服务配置检查通过；真实生成效果仍需验收':'ComfyUI 节点和模型文件名已检查；所选权重的真实推理尚未验证。'));el('diagnostic-box').style.display='none';}));
 on('open-setup',async()=>{showSetup();fold('settings',true);});
 on('workflow-next',async()=>{
   const step=el('workflow-guide').getAttribute('data-step');if(busy)return;
   if(step==='pending'){await showPending();return;}
-  if(step==='connection'){showSetup();fold('settings',true);return;}
+  if(step==='connection'||step==='incompatible'){showSetup();fold('settings',true);return;}
   if(step==='source'){await guarded(()=>configure(()=>captureArea()),{page:'create',feature:'capture',stage:'capture'});return;}
   if(step==='relight'){await guarded(()=>openRelightWorkbench(),{page:'create',feature:'open-relight',stage:'capture'});return;}
-  if(step==='reference'){fold('reference',true);el('reference').focus();return;}
-  if(step==='prompt'){el('prompt').focus();return;}
-  blendGenerationOpen=true;inputUi();el('toggle-generation').focus();
+  if(step==='reference'){fold('reference',true);editor.reveal(workspace==='t2i'?'clear-reference':'reference');return;}
+  if(step==='prompt'){editor.reveal('prompt');return;}
+  editor.setOutputOpen(true);editor.reveal('toggle-generation');
 });
 on('close-setup',async()=>{el('setup-body').style.display='none';views.show('create');});
 on('setup-connect',()=>configure(async()=>{
@@ -1185,7 +1373,7 @@ on('setup-example',async()=>{
     await store.json('setup-example.json',{date:new Date().toISOString(),passed:true,taskId:selected().job.id,documentId:id,layerId:applied?.layerId});
   }finally{
     reference=oldReference;protection=oldProtection;setWorkspace(oldWorkspace,oldMode);
-    fields.forEach((id,i)=>el(id).value=oldValues[i]);checks.forEach((id,i)=>el(id).checked=oldChecks[i]);overriddenChecks.clear();for(const [id,value] of oldOverrides)overriddenChecks.set(id,value);capture=undefined;el('selection-previews').style.display='none';sourceCaption.show('范围参数已改变，请重新预览选区');inputUi();lock(false);
+    fields.forEach((id,i)=>el(id).value=oldValues[i]);checks.forEach((id,i)=>el(id).checked=oldChecks[i]);overriddenChecks.clear();for(const [id,value] of oldOverrides)overriddenChecks.set(id,value);releaseSourcePreview();sourceCaption.show('范围参数已改变，请重新预览选区');inputUi();lock(false);
     if(!completed&&previous&&Array.from(ps.app.documents as any[]).some((d:any)=>d.id===previous.id))await ps.core.executeAsModal(async()=>{ps.app.activeDocument=previous;},{commandName:'PS-AI restore document'});
   }
 });
@@ -1218,50 +1406,108 @@ on('diagnostic-primary',async()=>{
 el('history-back').addEventListener('click',()=>{if(busy)return;historyDetail=false;historyUi();el('history-rows').scrollTop=historyScrollTop;});
 el('view-ready-results').addEventListener('click',()=>{views.show('results');el('view-ready-results').style.display='none';});
 el('auto-view-results').addEventListener('change',()=>void guarded(()=>configure(async()=>{const enabled=el('auto-view-results').checked!==false;settings=validateSettings({...settings,autoViewResults:enabled});await store.json('settings.json',settings);queueResultNavigation();}),{page:'settings',feature:'auto-view-results'}));
+on('layer-selection',()=>configure(async()=>{
+  const plan=activePlan();
+  if(plan.target==='none'||plan.target==='document')return;
+  await selectLayerPixels(ps);
+  clearCapturePreview();
+  sourceCaption.show('已从图层透明度建立选区，请预览范围');
+  status(t('已替换选区，可在 Photoshop 中撤销。尚未生成。'),'layer-selection');
+}));
 on('capture',()=>configure(()=>captureArea()));
 on('restore-selection',restoreSelectionArea);
-on('protect',()=>configure(async()=>{protection=await adapter.protection();capture=undefined;el('selection-previews').style.display='none';sourceCaption.show('保护区已保存；请重新圈选编辑区，再捕获或生成');status(t("保护区保留原始像素，不依赖自动人脸识别"));}));
-on('clear-protection',()=>configure(async()=>{protection=undefined;capture=undefined;el('selection-previews').style.display='none';sourceCaption.show('保护区已清除，请重新捕获');}));
+on('protect',()=>configure(async()=>{protection=await adapter.protection();releaseSourcePreview();sourceCaption.show('保护区已保存；请重新圈选编辑区，再捕获或生成');status(t("保护区保留原始像素，不依赖自动人脸识别"));}));
+on('clear-protection',()=>configure(async()=>{protection=undefined;releaseSourcePreview();sourceCaption.show('保护区已清除，请重新捕获');}));
 on('reference',()=>configure(async()=>{const operation=activeOperation,assumeSrgb=el('reference-assume-srgb').checked===true;el('reference-assume-srgb').checked=false;const file=await uxp.storage.localFileSystem.getFileForOpening({types:['png','jpg','jpeg','webp']});if(!file){if(operation)operation.skipped=true;return;}reference=await adapter.importReference(file,retainedImageBytes(true),{assumeSrgb});el('reference-info').textContent=`${file.name} · ${reference.width}×${reference.height} · sRGB 8-bit`;}));
 on('clear-reference',async()=>{reference=undefined;el('reference-assume-srgb').checked=false;el('reference-info').setAttribute('data-i18n','未选择参考图');el('reference-info').textContent=t("未选择参考图");inputUi();});
-on('toggle-protection',async()=>{blendProtectionOpen=!blendProtectionOpen;inputUi();});
-on('toggle-generation',async()=>{blendGenerationOpen=!blendGenerationOpen;inputUi();});
-el('blend-output-kind').addEventListener('change',()=>{if(capture&&el('blend-output-kind').value==='lighting-layers')void guarded(async()=>{assertBlendLightingCapture(capture!);},{page:'create',feature:'blend-output-kind',stage:'capture'});});
+on('back-to-editor',async()=>{
+  views.show('create');
+  if(!busy)editor.reveal(el('prompt-group').style.display==='none'?'tab-'+workspace:'prompt');
+});
+for(const [id,offset] of [['previous-result',-1],['next-result',1]] as const)on(id,async()=>{
+  const select=el('candidate-select'),next=Number(select.value)+offset;
+  if(busy||!candidates[next])return;
+  select.value=String(next);
+  await showSelected();
+});
+on('toggle-protection',async()=>{
+  protectionOpen=!protectionOpen;inputUi();
+  if(protectionOpen)editor.revealSection('toggle-protection','protection-body');
+});
+el('blend-output-kind').addEventListener('change',()=>{
+  const failure=sourcePreview?.blendError;
+  if(failure&&el('blend-output-kind').value==='lighting-layers')
+    void guarded(async()=>{throw new Error(failure);},{page:'create',feature:'blend-output-kind',stage:'capture'});
+  workflowUi();
+});
 el('blend-result-output').addEventListener('change',requestBlendProcessing);
 for(const id of ['blend-fidelity','blend-detail-protection']){
   el(id).addEventListener('input',requestBlendProcessing);el(id).addEventListener('change',requestBlendProcessing);
   for(const event of ['input','change'])el(`${id}-slider`).addEventListener(event,()=>{if(el(`${id}-slider`).disabled)return;el(id).value=String(el(`${id}-slider`).value);requestBlendProcessing();});
 }
+el('comparison-divider').addEventListener('input',()=>comparison.moveDivider());
+el('comparison-divider').addEventListener('change',()=>comparison.moveDivider());
+for(const view of comparisonViews)on('compare-'+view,async()=>{
+  const c=selected();
+  if(zoomed){
+    zoomed=false;el('zoom').textContent=t('100% 查看');await showSelected();
+    if(candidates[Number(el('candidate-select').value)]!==c)return;
+  }
+  await comparison.select(view,()=>withImagePixels(async()=>{
+    const source=await loadCandidateSource(c.job,name=>store.readBinary(name),retainedImageBytes(true));
+    const scale=Math.min(1,1280/Math.max(c.image.width,c.image.height));
+    const width=Math.max(1,Math.round(scale*c.image.width)),height=Math.max(1,Math.round(scale*c.image.height));
+    return preview(resize(source,width,height),1280);
+  }),candidateUi);
+});
 for(const view of ['source','composite','ai'] as const)on(`blend-view-${view}`,async()=>{blendView=view;await showSelected();});
 on('open-relight',()=>openRelightWorkbench());
 on('relight-reuse-history',()=>openRelightWorkbench(relightReuse,relightReuseDescription));
-el('relight-scope').addEventListener('change',()=>{if(relightSession)relightWorkbench?.setScopePending(relightScope()!==relightSession.scope);});
+el('relight-scope').addEventListener('change',()=>{invalidateCapture();inputUi();if(relightSession)relightWorkbench?.setScopePending(relightScope()!==relightSession.scope);});
 el('remember-source-access').addEventListener('change',()=>void guarded(async()=>{const operation=++sourceAccessOperation,notice=sourceAccessNotice;await sourceColorReader.setRemember(!!el('remember-source-access').checked);if(operation!==sourceAccessOperation)return;el('remember-source-access').checked=sourceColorReader.remember;if(notice===sourceAccessNotice)sourceAccessStatus(sourceColorReader.remember?'已开启记住原图文件授权；仍会重新检查文件内容和颜色声明':'已关闭记住原图文件授权；已移除保存的授权，本次会话访问仍可使用');}));
 on('forget-source-access',async()=>{const operation=++sourceAccessOperation;await sourceColorReader.forget();if(operation===sourceAccessOperation)sourceAccessStatus('已清除原图文件授权；读取文档时无需重新选图，未知色彩将在独立副本中处理。');});
-on('generate',generate);on('apply',()=>apply(undefined,el('apply').getAttribute('data-candidate-action')==='inspect'));on('recover',recover);
+on('generate',generate);
+on('apply',async()=>{
+  const action=el('apply').getAttribute('data-candidate-action');
+  if(action==='retry-preview'){
+    if(!busy&&failedPreviewId===selected().job.id)await showSelected();
+    return;
+  }
+  await apply(undefined,action==='inspect');
+});
+on('recover',recover);
 on('cancel',cancelSelected);on('open-pending',()=>showPending());on('next-pending',()=>showPending(true));
 on('history-cancel',async()=>{if(!busy)await cancelSelected();});
 on('clear-history',()=>clearHistory());on('confirm-clear-history',()=>clearHistory(true));on('keep-history',async()=>{if(!busy){clearConfirmation=undefined;historyUi();}});on('retry-history-cleanup',retryHistoryCleanup);
 on('stop-tracking',()=>stopTracking());on('confirm-stop-tracking',()=>stopTracking(true));on('keep-tracking',async()=>{detachAcknowledgedId=undefined;historyUi();});
-el('mode').addEventListener('change',()=>{invalidateCapture();inputUi();if(el('mode').value==='reference'){fold('reference',true);el('guide').checked=false;status(t("角色参考默认使用原图 + 参考图；范围辅助可能影响颜色，请按需试验"));}});
+el('mode').addEventListener('change',changeMode);
 el('preset-category').addEventListener('change',()=>{if(!busy&&sourceCaptures===0)renderPhotoPresets();});
 el('photo-preset').addEventListener('change',photoPresetUi);
 on('apply-photo-preset',async()=>{
   if(busy||sourceCaptures>0)return;const preset=selectedPhotoPreset();if(!preset)return;
   setWorkspace(preset.mode==='blend'?'cosplay':'local',preset.mode);invalidateCapture();
   if(preset.prompt)el('prompt').value=presetCopy(preset.prompt);
+  fold('presets',false);
   inputUi();status(presetCopy(preset.selection));
+  editor.reveal(preset.prompt?'prompt':'capture');
 });
 el('destination').addEventListener('change',inputUi);
-for(const id of ['prompt','count','resolution','destination','backend-url','model-unet','model-clip','model-vae','gateway-model'])for(const event of ['input','change'])el(id).addEventListener(event,workflowUi);
+// The guide depends on the presence of a prompt. Keep in-progress text in
+// Spectrum, including composition, until the user actually generates.
+for(const event of ['input','change']){
+  el('prompt').addEventListener(event,()=>{if(promptFilled!==hasPrompt())workflowUi();});
+  for(const id of ['count','backend-url','model-unet','model-clip','model-vae','gateway-model'])
+    el(id).addEventListener(event,workflowUi);
+}
 el('asset-input').addEventListener('change',()=>{invalidateCapture();inputUi();});
 for(const id of ['asset-scope','asset-occlusion','asset-margin','asset-preset'])el(id).addEventListener('change',()=>{invalidateCapture();inputUi();});
 el('asset-preview-view').addEventListener('change',()=>{if(!busy)void guarded(()=>showSelected(),{page:'results',feature:'asset-preview'});});
-el('resolution').addEventListener('change',invalidateCapture);
+el('resolution').addEventListener('change',()=>{invalidateCapture();workflowUi();});
+el('guide').addEventListener('change',workflowUi);
 el('edge-blend').addEventListener('change',()=>{el('edge-blend-auto').checked=false;invalidateCapture();inputUi();});
 el('edge-blend-auto').addEventListener('change',()=>{invalidateCapture();inputUi();});
-el('margin').addEventListener('change',()=>{capture=undefined;el('selection-previews').style.display='none';sourceCaption.show('范围参数已改变，请重新预览选区');workflowUi();});
-el('candidate-select').addEventListener('change',()=>void guarded(showSelected));
+el('margin').addEventListener('change',()=>{releaseSourcePreview();sourceCaption.show('范围参数已改变，请重新预览选区');workflowUi();});
+el('candidate-select').addEventListener('change',()=>{if(!busy){resultNavigation.dismiss();void guarded(showSelected);}});
 on('zoom',async()=>{zoomed=!zoomed;el('zoom').textContent=zoomed?t("适应预览"):t("100% 查看");await showSelected();});
 on('export',()=>configure(async()=>{const c=selected(),file=await uxp.storage.localFileSystem.getFileForSaving(`ps-ai-${c.job.id.slice(0,8)}.png`,{types:['png']});if(file)await file.write(new Uint8Array(c.bytes).buffer,{format:uxp.storage.formats.binary});}));
 on('export-ai-reference',()=>configure(async()=>{
@@ -1274,8 +1520,16 @@ on('export-ai-reference',()=>configure(async()=>{
   const bytes=await store.readBinary(name),file=await uxp.storage.localFileSystem.getFileForSaving(`ps-ai-${id.slice(0,8)}-ai-reference.png`,{types:['png']});
   if(file){await file.write(new Uint8Array(bytes).buffer,{format:uxp.storage.formats.binary});status(t('已另存模型原始 AI 参考图；候选预览保持不变。'));}
 }));
-on('new-document',()=>configure(async()=>{const c=selected();await adapter.newDocument(c.image,`ps-ai ${c.job.id.slice(0,8)}`);}));
-el('opacity').addEventListener('change',()=>void guarded(()=>configure(async()=>{if(!applied)throw new Error(t("请先应用一个候选"));await adapter.opacity(applied.documentId,applied.layerId,Number(el('opacity').value));})));
+on('new-document',()=>configure(async()=>{
+  const c=selected();
+  if(c.job.id===displayedCandidateId)await adapter.newDocument(c.image,`ps-ai ${c.job.id.slice(0,8)}`);
+}));
+el('opacity').addEventListener('change',()=>{
+  const target=applied,value=Number(el('opacity').value);
+  if(!target||el('opacity').disabled||!comparison.canUseCandidate||
+      candidates[Number(el('candidate-select').value)]?.job.id!==target.jobId)return;
+  void guarded(()=>configure(()=>adapter.opacity(target.documentId,target.layerId,value)));
+});
 on('load-history',async()=>{if(busy)return;const id=historyTable.selectedId,operation=activeOperation;lock(true);try{const record=(await store.history()).find(r=>r.id===id);if(!record?.outputFile)throw new Error(t("此记录尚未保存候选，请恢复任务"));if(operation)operation.taskId=record.id;const candidate=await addCandidate(record,await store.readBinary(historyOutputName(record)));views.show('results');if(candidate.lightingState==='reference-only')await guarded(async local=>{local.taskId=record.id;assertLightingComposite(candidate);},{page:'results',feature:'load-history',stage:'lighting-extraction'});}finally{lock(false);}});
 on('restore-history-selection',async()=>{if(busy)return;const id=historyTable.selectedId;lock(true);try{const record=(await store.history()).find(r=>r.id===id);if(!record)throw new Error(t('请选择历史记录'));if(activeOperation){activeOperation.taskId=id;activeOperation.documentId=(record.snapshot as Snapshot)?.documentId;}const scope=await restoreHistoryRange(record);status(t(scope==='document'?'此历史使用整张画布，不需要 Photoshop 选区；保护区已恢复。':'已恢复此历史的原选区与保护区；当前参数保持不变。'));}finally{lock(false);}});
 on('repeat-history',async()=>{
@@ -1289,7 +1543,7 @@ on('repeat-history',async()=>{
 });
 on('p0',async()=>{if(busy)return;lock(true);const trace:string[]=[];try{const report=await runHostProbe(ps,adapter,trace);await store.json('p0-host-report.json',report);status(t("P0 宿主往返通过：选区外/保护区像素、原图层、蒙版、异文档与一次撤销"));}catch(error){await store.json('p0-host-report.json',{passed:false,date:new Date().toISOString(),trace,error:error instanceof Error?error.message:String(error),stack:error instanceof Error?error.stack:undefined});throw error;}finally{lock(false);}});
 on('report',async()=>{const r=await store.readJson('p0-host-report.json',null);if(!r)throw new Error(t("请先运行 P0 图像往返验证"));const f=await uxp.storage.localFileSystem.getFileForSaving('ps-ai-p0-host-report.json',{types:['json']});if(f)await f.write(JSON.stringify(r,null,2));});
-on('export-log',async()=>{const r=await store.readJson('runtime-trace.json',null);if(!r)throw new Error(t("尚无操作阶段日志"));const f=await uxp.storage.localFileSystem.getFileForSaving('ps-ai-runtime-trace.json',{types:['json']});if(f)await f.write(JSON.stringify(r,null,2));});
+on('export-log',async()=>{const r=await store.traceReport();if(!r.events.length)throw new Error(t("尚无操作阶段日志"));const f=await uxp.storage.localFileSystem.getFileForSaving('ps-ai-runtime-trace.json',{types:['json']});if(f)await f.write(JSON.stringify(r,null,2));});
 function initializePanel():Promise<void> {
   if(initialization)return initialization;
   initialization=guarded(async()=>{
@@ -1309,5 +1563,30 @@ function interactionEnded():void {pointerActive=false;queueResultNavigation();}
 document.addEventListener('pointerdown',()=>{pointerActive=true;});
 document.addEventListener('pointerup',interactionEnded);document.addEventListener('pointercancel',interactionEnded);
 document.addEventListener('focusout',queueResultNavigation);document.addEventListener('close',queueResultNavigation);document.addEventListener('psai-interaction-idle',queueResultNavigation);
-window.addEventListener('blur',interactionEnded);window.addEventListener('focus',()=>{historyUi();renderDiagnostic();workflowUi();});document.addEventListener('focusin',()=>{historyUi();renderDiagnostic();workflowUi();});window.addEventListener('resize',()=>historyUi());
-uxp.entrypoints.setup({panels:{psai:{show(){panelVisible=true;void initializePanel();historyUi();renderDiagnostic();workflowUi();queueResultNavigation();},hide(){panelVisible=false;pointerActive=false;if(historyRevealTimer){clearTimeout(historyRevealTimer);historyRevealTimer=undefined;}},destroy(){panelVisible=false;pointerActive=false;historyPreview.invalidate();candidatePreview.retain([]);if(navigationTimer)clearTimeout(navigationTimer);if(copyTimer)clearTimeout(copyTimer);}}}});
+function refreshVisiblePanel(){
+  if(!panelVisible||!settingsReady||busy||sourceCaptures>0||document.querySelector('dialog[open]'))return;
+  if(views.current==='create')refreshDocumentContext();
+  if(views.current==='results')candidateUi();
+  if(views.current==='history')historyUi();else workflowUi();
+  renderDiagnostic();
+}
+function hidePanel(){
+  panelVisible=false;pointerActive=false;stopDocumentWatch?.();stopDocumentWatch=undefined;
+  stopHistoryWatch?.();stopHistoryWatch=undefined;
+  if(historyRevealTimer){clearTimeout(historyRevealTimer);historyRevealTimer=undefined;}
+}
+window.addEventListener('blur',interactionEnded);
+window.addEventListener('focus',refreshVisiblePanel);
+document.addEventListener('focusin',refreshVisiblePanel);
+window.addEventListener('resize',()=>{renderCompactLabels();historyUi();});
+uxp.entrypoints.setup({panels:{psai:{
+  show(){
+    panelVisible=true;
+    stopDocumentWatch??=observeSource(ps.action,refreshVisiblePanel,()=>{},120);
+    void initializePanel();
+    refreshDocumentContext();renderCompactLabels();
+    if(views.current==='results')candidateUi();
+    historyUi();renderDiagnostic();queueResultNavigation();
+  },
+  hide:hidePanel,
+  destroy(){hidePanel();historyPreview.invalidate();candidatePreview.retain([]);comparison.render(undefined,true);if(navigationTimer)clearTimeout(navigationTimer);if(copyTimer)clearTimeout(copyTimer);}}}});

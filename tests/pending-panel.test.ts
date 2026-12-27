@@ -12,6 +12,44 @@ const queried=(h:Harness)=>h.requests.filter(r=>/\/history\/|\/psai\/v1\/jobs\/[
 const noResubmit=(h:Harness)=>{assert.equal(h.posts.length+h.gatewayPosts.length,0);assert.equal(h.requests.some(r=>r.url.includes('/interrupt')),false);};
 const pause=()=>new Promise(r=>setTimeout(r,35));
 
+test('normal queue progress never asks the user to recover the running task',async()=>{
+  const h=await panelHarness({panelWidth:300,pollDelayMs:40});
+  try{
+    await h.wait();h.click('tab-t2i');h.setJobStatus('queued');h.click('generate');
+    for(let n=0;n<60&&!h.el('progress-label').textContent.includes('排队');n++)await pause();
+    assert.equal(h.posts.length,1);
+    const id=h.posts[0].prompt_id;
+    assert.match(h.el('progress-label').textContent,/排队/);
+    assert.equal(h.el('pending-notice').style.display,'none');
+    assert.ok(h.el('progress-label').textContent.includes(id.slice(0,8)));
+    assert.equal(h.el('status').style.display,'none','no second copy of the progress text');
+    assert.equal(h.el('cancel').disabled,false);
+    h.click('nav-history');
+    assert.equal(h.historySelectedId(),id);
+    assert.equal(h.el('pending-notice').style.display,'none');
+    h.setJobStatus('ready');await h.wait();
+    assert.equal(h.el('task-progress').style.display,'none');
+    assert.equal(h.records()[0].state,'ready');
+    assert.equal(h.posts.length,1);
+  }finally{h.setJobStatus('ready');await h.wait();await h.close();}
+});
+
+test('following one task keeps the recovery notice for any other unresolved task',async()=>{
+  const h=await panelHarness({history:[record(A),record(B)],pollDelayMs:40});
+  try{
+    await h.wait();h.setJobStatus('running',A);h.click('recover');
+    for(let n=0;n<60&&!queried(h).includes(A);n++)await pause();
+    assert.ok(queried(h).includes(A));
+    assert.equal(h.el('pending-notice').style.display,'block');
+    assert.match(h.el('pending-summary').textContent,/^1 /);
+    h.setJobStatus('ready',A);await h.wait();
+    assert.equal(h.el('pending-notice').style.display,'block');
+    h.click('open-pending');await h.wait();
+    assert.equal(h.historySelectedId(),B);
+    noResubmit(h);
+  }finally{h.setJobStatus('ready',A);await h.wait();await h.close();}
+});
+
 test('startup selects an older pending record and keeps its notice through connection errors and settings messages',async()=>{
   const h=await panelHarness({settings:{...defaultSettings(),baseUrl:'http://offline.invalid:9999'},history:[record(B,'ready'),record(A,'unknown',{snapshot:{documentId:17},sourceName:'Private source.psd'})]});
   try{await h.wait();assert.equal(h.historySelectedId(),A);assert.notEqual(h.el('pending-notice')?.style.display,'none');

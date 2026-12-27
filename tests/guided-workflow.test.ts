@@ -32,7 +32,8 @@ test('source-first controls and optional disclosure keep draft values while priv
   const panel=await panelHarness({settings:defaultSettings(),panelWidth:300});
   try{
     await panel.wait();
-    const create=Array.from(panel.el('view-create').children);
+    const create=Array.from(panel.el('editor-main').children);
+    assert.ok(create.includes(panel.el('selection-tools'))&&create.includes(panel.el('prompt-group')));
     assert.ok(create.indexOf(panel.el('selection-tools'))<create.indexOf(panel.el('prompt-group')));
     assert.equal(panel.el('generation-body').style.display,'none');assert.equal(panel.el('protection-body').style.display,'none');
     assert.equal(panel.el('remember-source-access').closest('[data-panel-page]').id,'view-settings');

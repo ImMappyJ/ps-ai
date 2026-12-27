@@ -10,7 +10,13 @@ test('Lighting and assets label translates without changing persisted workspace 
     assert.equal(h.el('relight-dialog').hasAttribute('open'),true);assert.equal(h.el('prompt-group').style.display,'none');
     h.el('relight-supplement').value=prompt;h.change('relight-supplement');h.click('relight-close');await h.wait();
     h.el('language').value='en-US';h.change('language');await h.wait();
-    assert.equal(h.el('tab-cosplay').textContent,'Lighting & assets');assert.equal(h.el('mode').value,'relight');assert.equal(h.el('prompt').value,ordinary);
+    assert.equal(h.el('tab-cosplay').textContent,'Lighting + assets');
+    h.setPanelWidth(300);
+    assert.equal(h.el('tab-cosplay').textContent,'Studio');
+    assert.equal(h.el('tab-cosplay').getAttribute('aria-label'),'Lighting + assets');
+    h.setPanelWidth(720);
+    assert.equal(h.el('tab-cosplay').textContent,'Lighting + assets');
+    assert.equal(h.el('mode').value,'relight');assert.equal(h.el('prompt').value,ordinary);
     h.click('generate');await h.wait();assert.equal(h.el('relight-supplement').value,prompt);assert.equal(h.posts.length,0);
     h.click('relight-generate');await h.wait();
     assert.equal(h.posts.length,1);const record=h.records()[0];

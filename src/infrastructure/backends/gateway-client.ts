@@ -1,31 +1,22 @@
-import {HttpError} from './client';
+import {backendRequest,publicCode} from './http';
 import type {Status,OutputFile} from './client';
 import type {JobRecord} from '../../generation/jobs';
 import {normalizeBaseUrl} from '../config/profile';
 import {GATEWAY_PROTOCOL,UUID,UPLOAD,validateCapabilities,validateGeneration} from './gateway-protocol';
 import type {GatewayCapabilities} from './gateway-protocol';
-import {DiagnosticError} from '../../diagnostics/diagnostics';import type {DiagnosticCode} from '../../diagnostics/diagnostics';
-const PUBLIC_CODES:readonly DiagnosticCode[]=['unreachable','unauthorized','rate-limited','quota-exceeded','timeout','unsupported','invalid-output','image-budget','cancelled','incompatible-api'];
-function publicCode(value:unknown):DiagnosticCode|undefined {
-  const aliases:Record<string,DiagnosticCode>={authentication:'unauthorized','rate-limit':'rate-limited',connection:'unreachable','invalid-input':'unsupported'};
-  return typeof value==='string'?(aliases[value]??(PUBLIC_CODES.includes(value as DiagnosticCode)?value as DiagnosticCode:undefined)):undefined;
-}
+import {DiagnosticError} from '../../diagnostics/diagnostics';
 
 export class GatewayClient {
+  readonly backend='gateway' as const;
   readonly base:string;
   capabilities?:GatewayCapabilities;
   constructor(base:string,public model:string,private transport:typeof fetch=fetch,private timeoutMs=30000,public token?:string,pinIpv4=false){this.base=normalizeBaseUrl(base,pinIpv4);}
-  private async request(path:string,init?:RequestInit,binary=false):Promise<any>{
-    const controller=typeof AbortController==='function'?new AbortController():undefined;
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{
-      return await Promise.race([
-        (async()=>{let r:Response;try{r=await this.transport(this.base+'/psai/v1'+path,{...init,...(this.token?{headers:{...init?.headers,Authorization:`Bearer ${this.token}`}}:{}),redirect:'error',signal:controller?.signal});}catch(error){throw new DiagnosticError((error as Error)?.name==='TypeError'?'unreachable':'unknown','connection',error instanceof Error?error.message:String(error));}
-          if(!r.ok){const body=await r.text();let code:DiagnosticCode|undefined;try{code=publicCode(JSON.parse(body).code);}catch{/* Unstructured HTTP bodies do not establish provider causes. */}if(r.status===413)code='image-budget';throw new HttpError(r.status,`PS-AI gateway ${r.status}: ${body.slice(0,1500)}`,code);}
-          return binary?new Uint8Array(await r.arrayBuffer()):await r.json();})(),
-        new Promise<never>((_,reject)=>{timer=setTimeout(()=>{reject(new DiagnosticError('timeout','connection','Gateway request timed out; recover the saved task ID'));controller?.abort();},this.timeoutMs);})
-      ]);
-    }finally{if(timer)clearTimeout(timer);}
+  private request(path:string,init?:RequestInit,binary=false):Promise<any>{
+    const headers=this.token?{...init?.headers,Authorization:'Bearer '+this.token}:init?.headers;
+    return backendRequest({
+      api:'PS-AI gateway',transport:this.transport,url:this.base+'/psai/v1'+path,
+      timeoutMs:this.timeoutMs,init:{...init,headers},binary
+    });
   }
   async connect():Promise<GatewayCapabilities>{this.capabilities=validateCapabilities(await this.request('/capabilities'));return this.capabilities;}
   async check(depth:8|16=8):Promise<{stats:unknown;nodeInfo:Record<string,any>;capabilities:GatewayCapabilities}>{
@@ -51,7 +42,11 @@ export class GatewayClient {
     const r=await this.request(`/jobs/${id}`);
     if(!['queued','running','ready','failed','cancelled','unknown'].includes(r.state))throw new Error('Invalid gateway job state');
     if(r.state==='ready'&&(!Array.isArray(r.images)||r.images.length!==1||r.images[0].filename!==`${id}.png`||r.images[0].subfolder!==''||r.images[0].type!=='output'))throw new Error('Invalid gateway output record');
-    const code=publicCode(r.code);return {state:r.state,...(r.state==='ready'?{images:r.images}:{}),...(typeof r.detail==='string'?{detail:r.detail.slice(0,1500)}:{}),...(code?{code}:{})};
+    const code=publicCode(r.code);
+    // The reference server reports this exact condition after persisting raw bytes.
+    const detail=code==='invalid-output'&&r.detail==='Platform output failed PNG/color/depth/dimensions/transparency validation; raw result retained on server'?r.detail:undefined;
+    return {state:r.state,...(r.state==='ready'?{images:[{filename:id+'.png',subfolder:'',type:'output'}]}:{}),
+      ...(detail?{detail}:{}),...(code?{code}:{})};
   }
   async output(file:OutputFile):Promise<Uint8Array>{
     if(file.type!=='output'||file.subfolder!==''||!file.filename.endsWith('.png')||!UUID.test(file.filename.slice(0,-4)))throw new Error('Invalid gateway output file');
